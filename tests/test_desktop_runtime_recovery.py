@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import queue
+import subprocess
 import tempfile
 import threading
 import time
@@ -4836,6 +4837,96 @@ proxies:
             self.assertEqual(
                 runtime._runtime_egress_readiness.state,
                 RuntimeEgressReadinessState.READY,
+            )
+
+    def _formal_start_runtime(self, temp_path: Path, runner: FakeLifecycleCoreRunner) -> DesktopRuntime:
+        backend = MemoryProxyBackend(ProxySettings(enabled=False, server="", override=""))
+        runtime = self._runtime(temp_path, backend)
+        self._install_injected_runtime_authority(runtime)
+        runtime.manager = object()
+        runtime.running = True
+        runtime._desired_running = True
+        runtime.system_proxy.enabled = False
+        runtime.write_mihomo_runtime_config = lambda: temp_path / "mihomo-runtime.yaml"
+        runtime.core_runner = runner
+        runtime.traffic_monitor = FakeTrafficMonitor()
+        runtime._verify_final_exit_identity = lambda **_kwargs: {"state": "complete"}
+        return runtime
+
+    def test_start_core_launches_when_the_version_query_runs_out_of_time(self) -> None:
+        # 0.1.9: the first start after the update spent more than 5 s in
+        # `mihomo -v` and the whole runtime start failed.  The version only
+        # labels the Core; the launch has its own readiness deadline.
+        class SlowVersionRunner(FakeLifecycleCoreRunner):
+            def get_version(self):
+                raise subprocess.TimeoutExpired(["mihomo.exe", "-v"], 5.0)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime = self._formal_start_runtime(Path(temp_dir), SlowVersionRunner())
+
+            with self.assertLogs(runtime.logger, level="WARNING") as logs:
+                status = runtime.start_core()
+            self.assertTrue(runtime._wait_for_tier3_egress_activation(timeout=30.0))
+
+            self.assertTrue(status["running"])
+            self.assertTrue(runtime.core_runner.started)
+            self.assertEqual(runtime._current_core_runtime_phase(), "formal_no_capture")
+            self.assertTrue(any(
+                "Mihomo version query did not finish within 5.0s" in line
+                for line in logs.output
+            ))
+
+    def test_start_core_still_fails_when_the_core_binary_is_missing(self) -> None:
+        class MissingBinaryRunner(FakeLifecycleCoreRunner):
+            def get_version(self):
+                raise FileNotFoundError("mihomo binary not found: bin/mihomo.exe")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime = self._formal_start_runtime(Path(temp_dir), MissingBinaryRunner())
+
+            with self.assertRaises(FileNotFoundError):
+                runtime.start_core()
+            self.assertFalse(runtime.core_runner.started)
+
+    def test_bootstrap_launches_when_the_version_query_runs_out_of_time(self) -> None:
+        # A first install has the same never-run binary as an update; the
+        # bootstrap Core used to report "failed safely" and fetch nothing.
+        class SlowVersionRunner(FakeLifecycleCoreRunner):
+            def get_version(self):
+                raise subprocess.TimeoutExpired(["mihomo.exe", "-v"], 5.0)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            runtime = self._runtime(
+                temp_path,
+                MemoryProxyBackend(ProxySettings(enabled=False, server="", override="")),
+            )
+            manager = FakeTier3Manager(collect_alive=False)
+            runtime.manager = manager
+            runtime.core_runner = SlowVersionRunner()
+            runtime_config = temp_path / "bootstrap.yaml"
+            runtime_config.write_text(
+                build_bootstrap_clash_config(
+                    "rules:\n"
+                    "- MATCH,GENERAL\n"
+                    "proxy-groups:\n"
+                    "- name: PROXY-FALLBACK\n"
+                    "  type: fallback\n"
+                    "  proxies: [REJECT]\n"
+                ),
+                encoding="utf-8",
+            )
+            runtime.write_mihomo_bootstrap_runtime_config = lambda: runtime_config
+            runtime._runtime_config_uses_geodata = lambda _path: False
+
+            proxy_url = runtime._runtime_source_fetch_proxy_provider("bootstrap")
+
+            self.assertEqual(proxy_url, "http://127.0.0.1:7890")
+            self.assertTrue(runtime.core_runner.started)
+            self.assertEqual(runtime._current_core_runtime_phase(), "bootstrap")
+            self.assertEqual(
+                manager.tier3_last_collection_report["runtime_source_bootstrap_status"],
+                "ready",
             )
 
     def test_bootstrap_provider_waits_for_missing_http_rule_provider_with_healthy_node(

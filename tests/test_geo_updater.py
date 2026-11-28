@@ -448,7 +448,12 @@ class GeoDownloadPolicyTests(unittest.TestCase):
             tmp = Path(temp_dir)
             updater = self._build(tmp)
             size = 64 * KIB
-            script = _Script([_Dead(1.0), _Dead(1.0), _Stream(size, 4096 * KIB)])
+            # The second dead proxy outlives the first by a second: a further
+            # connection opens only if it fails before the third has answered.
+            # With both at 1.0 s the third had 0.15 s to answer, too little on
+            # the busy release runner (0.1.9, release run 46034597007, attempt
+            # 3: 5 connections). Waiting for each in turn would take 3 s.
+            script = _Script([_Dead(1.0), _Dead(2.0), _Stream(size, 4096 * KIB)])
             started = time.monotonic()
 
             with patch("urllib.request.OpenerDirector.open", script.open):

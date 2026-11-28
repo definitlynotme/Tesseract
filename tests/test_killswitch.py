@@ -1,8 +1,10 @@
 import subprocess
 import sys
-import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
+
+import killswitch
 
 from killswitch import KILL_SWITCH_RULE_NAMES, KillSwitchManager, firewall_remote_token
 
@@ -535,11 +537,16 @@ class KillSwitchTests(unittest.TestCase):
         self.assertIn("startupinfo", kwargs)
 
     def test_cleanup_uses_one_shared_deadline_for_firewall_rules(self) -> None:
+        # Each netsh call advances a fake clock by 0.03 s instead of sleeping.
+        # On the busy 4-vCPU release runner one real 0.03 s sleep outlasted the
+        # whole 0.07 s deadline (0.1.9, release run 46034597007, attempt 1), so
+        # only one call ran and its timeout was both the first and the last.
+        clock = [1000.0]
         observed_timeouts: list[float] = []
 
         def runner(command: list[str], *, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
             observed_timeouts.append(float(timeout or 0.0))
-            time.sleep(0.03)
+            clock[0] += 0.03
             return subprocess.CompletedProcess(command, 0, "", "")
 
         original_detect_admin = KillSwitchManager._detect_admin
@@ -554,15 +561,15 @@ class KillSwitchTests(unittest.TestCase):
             KillSwitchManager._detect_admin = original_detect_admin
         manager.platform_name = "windows"
 
-        started_at = time.monotonic()
-        manager.cleanup(timeout=0.07)
-        elapsed = time.monotonic() - started_at
+        with patch.object(killswitch, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+            manager.cleanup(timeout=0.07)
         manager.platform_name = "test"
 
-        self.assertLess(elapsed, 0.15)
-        self.assertGreaterEqual(len(observed_timeouts), 1)
+        # 0.07, 0.04 and 0.01 s left; the fourth rule finds the deadline spent.
+        self.assertEqual(len(observed_timeouts), 3)
+        for seen, left in zip(observed_timeouts, [0.07, 0.04, 0.01]):
+            self.assertAlmostEqual(seen, left, places=6)
         self.assertLess(len(observed_timeouts), len(KILL_SWITCH_RULE_NAMES))
-        self.assertGreater(observed_timeouts[0], observed_timeouts[-1])
 
     def test_close_unregisters_duplicate_atexit_cleanup(self) -> None:
         manager = KillSwitchManager(

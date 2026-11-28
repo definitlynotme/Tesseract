@@ -856,8 +856,8 @@
     "_desc": "设置项标题，也是输入框的无障碍名称：只用于整条链路检测（出口经回退层，或节点经所选 Gateway）的延迟上限"
   },
   "settings.quality.gateway.hint": {
-    "m": "只用于整条链路的检测：Gateway 经回退层，或节点经所选 Gateway。多走的一跳也在延迟里，所以默认值更大；直接检测仍按上面的延迟上限。范围 {min}–{max} ms，默认 {def} ms。",
-    "_desc": "出口延迟上限输入框下的说明；min、max、def 为毫秒数（不分组）"
+    "m": "默认 {def} ms",
+    "_desc": "链路延迟上限输入框下的说明：只写默认值；def 为毫秒数（不分组）。范围只在输错时由错误提示给出"
   },
   "settings.quality.gateway.err.range": {
     "m": "请输入 {min}–{max} 之间的整数（毫秒）。",

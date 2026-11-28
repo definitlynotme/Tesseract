@@ -213,7 +213,7 @@
   "settings.quality.dot_tip": "{tier} · {node} · {lat} · {band}",
   "settings.quality.no_response": "Sin respuesta",
   "settings.quality.gateway.title": "Límite de latencia de la cadena Gateway (respaldo)",
-  "settings.quality.gateway.hint": "Se aplica solo a las comprobaciones de una cadena completa: un Gateway a través de las capas de respaldo, o un nodo a través del Gateway seleccionado. El salto adicional cuenta en la latencia, por eso el valor predeterminado es más amplio; las comprobaciones directas mantienen el límite de arriba. {min}–{max} ms, predeterminado {def} ms.",
+  "settings.quality.gateway.hint": "{def} ms por defecto",
   "settings.quality.gateway.err.range": "Introduce un número entero entre {min} y {max} (ms).",
   "settings.quality.gateway.err.range.short": "debe estar entre {min} y {max}",
   "settings.quality.gateway.problem": "Problema con el límite de latencia de la cadena Gateway: {reason}",

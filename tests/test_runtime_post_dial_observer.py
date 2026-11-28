@@ -471,7 +471,10 @@ def test_a_new_lease_replaces_the_observer_of_the_old_one() -> None:
     assert runtime._ensure_runtime_post_dial_observer(new_lease)
     second = runtime._runtime_post_dial_observer
     assert second is not first
-    assert first.join(2.0) and first.stop_reason == "lease_replaced"
+    # The old observer polls its own lease: between the new lease landing and
+    # the replacement it may stop itself as revoked first (0.1.9, release run
+    # 46034597007, attempt 2). Either way it ends because of the new lease.
+    assert first.join(2.0) and first.stop_reason in {"lease_replaced", "lease_revoked"}
     assert not first_tap.alive
     assert runtime._runtime_post_dial_tap is second.tap
     # Only the new process's lines reach the new tap.

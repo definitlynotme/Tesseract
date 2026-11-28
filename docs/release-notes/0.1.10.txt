@@ -1,0 +1,31 @@
+[zh_CN]
+修复：读取代理核心版本超时，服务启动失败
+
+- 每次启动代理核心之前，Tesseract 会先读取它的版本号（显示在 配置 › 应用 › 版本与更新 中），这一步最多等 5 秒。以前超过 5 秒就会让整个启动失败，提示「启动失败：出现了意外错误」，需要再启动一次。电脑暂时卡顿时（例如杀毒软件正在扫描、CPU 繁忙或刚从睡眠中唤醒），这一步可能超过 5 秒。
+- 现在读取版本超时只记录一条警告，启动照常进行；代理核心是否就绪仍按原来的启动时限判断。这种情况下，代理核心的版本暂时显示为「未检测」，下次启动代理核心时会重新读取。找不到代理核心程序，或者程序运行出错时，仍会停止启动并提示。
+- Bastion 层在服务正式启动前收集公开节点时使用的引导代理核心，也做了同样的处理。以前这一步超时，引导代理核心不会启动。
+
+改进：链路延迟上限的说明更简短
+
+- 配置 › 连接质量 中「出口经回退层的链路延迟上限」输入框下方的说明，现在只显示默认值。可设置的范围在输入超出范围时由错误提示给出。
+
+关于更新
+
+- 已安装 0.1.4 到 0.1.9 的，可以直接在应用内更新到本版本。点「立即更新」后 Tesseract 会关闭，并打开更新窗口；在「用户帐户控制」中选择「是」即可。如果没有看到授权提示，点任务栏上闪烁的按钮。
+- 0.1.0 到 0.1.3 仍需在浏览器中打开 github.com/definitlynotme/Tesseract/releases/latest，下载 Tesseract-Setup-0.1.10-win-x64.exe 手动安装一次。
+
+[en_US]
+Fixed: the service failed to start when reading the proxy core's version took too long
+
+- Before each start of the proxy core, Tesseract reads its version (shown in Settings › App › Version and updates) and waits up to 5 seconds for it. When that took longer, the whole start used to fail with "Couldn't start: something unexpected went wrong", and the service had to be started again. The step can take longer than 5 seconds while the computer stalls for a moment (antivirus scanning, a busy CPU, waking from sleep).
+- A version read that runs out of time now only logs a warning, and the start goes on; whether the proxy core is ready is still judged by the existing start deadline. In that case the proxy core's version shows as "Not detected" until the next time the proxy core starts. A missing proxy core program, or one that fails to run, still stops the start with a message.
+- The bootstrap proxy core that the Bastion tier uses to collect public nodes before the service has fully started is handled the same way. Before, a version read that ran out of time kept the bootstrap proxy core from starting.
+
+Improved: a shorter explanation under the Gateway chain latency limit
+
+- In Settings › Connection quality, the text under the "Gateway chain latency limit" box now shows only the default. The allowed range appears in the error message when the value is out of range.
+
+About updating
+
+- If you have 0.1.4 to 0.1.9, you can update to this version from inside the app. After "Update now", Tesseract closes and the update window opens: choose Yes in User Account Control. If you see no prompt, click the flashing button on the taskbar.
+- 0.1.0 to 0.1.3 still need one install by hand: open github.com/definitlynotme/Tesseract/releases/latest in your browser and download Tesseract-Setup-0.1.10-win-x64.exe.

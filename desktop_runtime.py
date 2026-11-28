@@ -5403,6 +5403,30 @@ class DesktopRuntime:
                 "System proxy capture remained active before FINAL-EXIT admission"
             )
 
+    def _read_core_version_before_launch(self, runner: Any) -> None:
+        """Read the Core's version; a ``mihomo -v`` that runs out of time is not a failure.
+
+        The version only labels the Core (core.info, Settings > Version).  A
+        momentary stall of the computer can keep ``mihomo -v`` past its 5 s
+        limit even when the same binary has just run the Gateway chain checks,
+        and up to 0.1.9 that failed the whole runtime start with an
+        "unexpected" error.  The launch that follows waits for the Core's port
+        under its own deadline, so a query that runs out of time only leaves
+        the version unknown until the next Core start.  A missing binary or a
+        query that fails outright still fails the start.
+        """
+
+        try:
+            runner.get_version()
+        except subprocess.TimeoutExpired as exc:
+            log_raw_diagnostic(
+                self.logger,
+                "warning",
+                "Mihomo version query did not finish within %ss; "
+                "launching the Core with its version unknown",
+                exc.timeout,
+            )
+
     def _start_core_once(self) -> dict[str, object]:
         if not self.manager:
             raise RuntimeError("manager service is not running")
@@ -5414,7 +5438,7 @@ class DesktopRuntime:
         # policy) now and let the qualification apply itself by a hot reload.
         self._schedule_dns_resolver_plan(reason="core_start")
         runner = self._get_core_runner()
-        runner.get_version()
+        self._read_core_version_before_launch(runner)
         proxy_config = self._system_proxy_config()
         host = str(proxy_config.get("host", "127.0.0.1"))
         port = self._client_mixed_port()
@@ -46550,7 +46574,7 @@ class DesktopRuntime:
                     raise BootstrapPrerequisiteError(
                         "mihomo controller is required for same-process bootstrap promotion"
                     )
-                runner.get_version()
+                self._read_core_version_before_launch(runner)
                 runtime_config: Path | None = None
                 for listener_attempt in range(
                     max(

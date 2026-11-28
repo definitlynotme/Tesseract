@@ -213,7 +213,7 @@
   "settings.quality.dot_tip": "{tier} · {node} · {lat} · {band}",
   "settings.quality.no_response": "Sem resposta",
   "settings.quality.gateway.title": "Limite de latência da cadeia Gateway (contingência)",
-  "settings.quality.gateway.hint": "Vale só para verificações de uma cadeia inteira: um Gateway pelas camadas de contingência, ou um nó pelo Gateway selecionado. O salto extra conta na latência, por isso o padrão é mais folgado; verificações diretas mantêm o limite acima. {min}–{max} ms, padrão {def} ms.",
+  "settings.quality.gateway.hint": "Padrão {def} ms",
   "settings.quality.gateway.err.range": "Digite um número inteiro de {min} a {max} (ms).",
   "settings.quality.gateway.err.range.short": "deve ser de {min} a {max}",
   "settings.quality.gateway.problem": "Problema no limite de latência da cadeia Gateway: {reason}",

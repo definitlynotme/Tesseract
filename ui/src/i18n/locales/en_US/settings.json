@@ -213,7 +213,7 @@
   "settings.quality.dot_tip": "{tier} · {node} · {lat} · {band}",
   "settings.quality.no_response": "No response",
   "settings.quality.gateway.title": "Gateway chain latency limit",
-  "settings.quality.gateway.hint": "Applies only to checks of a whole chain: a Gateway through the fallback layers, or a node through the selected Gateway. The extra hop counts in the latency, so the default is looser; direct checks keep the latency limit above. {min}–{max} ms, default {def} ms.",
+  "settings.quality.gateway.hint": "Default {def} ms",
   "settings.quality.gateway.err.range": "Enter a whole number from {min} to {max} (ms).",
   "settings.quality.gateway.err.range.short": "must be {min}–{max}",
   "settings.quality.gateway.problem": "Problem with the Gateway chain latency limit: {reason}",
