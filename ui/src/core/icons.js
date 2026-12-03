@@ -4,11 +4,16 @@
    drawn on a 24-unit grid. Stroke weight adapts to the rendered size so the
    device stroke stays ~1.3–1.6 px from 14 to 24 px.
    Returns a T.raw() value: drop it into T.html`` (T-P4-07: no innerHTML anywhere else).
-   Tier silhouettes: Vanguard = flag (own ground), Sentinel = watch tower,
-   Bastion = a basin holding two dots (a temporary pool), Gateway = one line
-   ending in a pinned dot (the fixed final exit). Modes: system proxy = an
-   arrow entering a window corner, TUN = a closed loop around a dot (everything
-   captured), mixed = two routes.
+   Tier silhouettes: Vanguard = flag (own ground), Sentinel = a lookout tower
+   (its lamp under the roof), Bastion = a round-bottomed keep with battlements
+   and a gate (the fallback stronghold), Gateway = one line ending in a pinned
+   dot (the fixed final exit). Modes: system proxy = an arrow entering a window
+   corner, TUN = a closed loop around a dot (everything captured), mixed = two
+   routes.
+   No glyph may echo a sidebar silhouette (overview's 2x2 grid, tiers' layers,
+   logs' dotted lines, settings' sliders): nodes are a linked triangle (pool),
+   the events list sits in a frame (list), restart is the start chevron inside
+   the refresh loop, the kill switch is the shield with a fuse bolt.
    ========================================================================== */
 (function () {
   'use strict';
@@ -21,8 +26,8 @@
 
     /* ---- tiers ---- */
     vanguard: '<path d="M7.4 19.4V6.8"/><path d="M7.4 6.8H17.4L15 10.5L17.4 14.2H7.4"/><circle class="d" cx="7.4" cy="4.2" r="1.3"/>',
-    sentinel: '<path d="M6.6 19.4H17.4"/><path d="M8.7 19.4L12 7.6L15.3 19.4"/><path d="M9.9 15H14.1"/><circle class="d" cx="12" cy="4.6" r="1.35"/>',
-    bastion: '<path d="M5.6 6.8V13.6A4.4 4.4 0 0 0 10 18H14A4.4 4.4 0 0 0 18.4 13.6V6.8"/><circle class="d" cx="10.3" cy="14.3" r="1.5"/><circle class="d" cx="13.9" cy="10.6" r="1.5"/>',
+    sentinel: '<path d="M7.8 7.4L12 4.2L16.2 7.4"/><circle class="d" cx="12" cy="8.6" r="1.3"/><path d="M7.6 11.8H16.4"/><path d="M9.8 11.8L8.4 19.4"/><path d="M14.2 11.8L15.6 19.4"/>',
+    bastion: '<path d="M5.6 6.6V16.8A2.2 2.2 0 0 0 7.8 19H16.2A2.2 2.2 0 0 0 18.4 16.8V6.6"/><path d="M5.6 6.6H9.2V9.8H14.8V6.6H18.4"/><circle class="d" cx="12" cy="14.6" r="1.75"/>',
     gateway: '<path d="M4.6 17H7.8C10.6 17 11 12 13.8 12H15.4"/><path d="M18.8 5.8V8.2"/><path d="M18.8 15.8V18.2"/><circle class="d" cx="18.8" cy="12" r="2"/>',
 
     /* ---- run / actions ---- */
@@ -30,7 +35,7 @@
     play: '<path d="M8.6 6.6L17.2 12L8.6 17.4Z"/>',
     stop: '<rect class="d" x="7.4" y="7.4" width="9.2" height="9.2" rx="2.2"/>',
     power: '<path d="M13.01 5.9A6.4 6.4 0 1 0 18.28 11.64"/><path d="M12 8.8V15.2"/>',
-    restart: '<path d="M18.4 12.6A6.4 6.4 0 1 1 16.4 7.4"/><path d="M17.1 4.3V7.9H13.5"/><circle class="d" cx="12" cy="12.4" r="1.3"/>',
+    restart: '<path d="M18.4 12.6A6.4 6.4 0 1 1 16.4 7.4"/><path d="M17.1 4.3V7.9H13.5"/><path d="M10.9 10.1L13.4 12.1L10.9 14.1"/>',
     refresh: '<path d="M18.4 12.6A6.4 6.4 0 1 1 16.4 7.4"/><path d="M17.1 4.3V7.9H13.5"/>',
     copy: '<rect x="9" y="9" width="10" height="10" rx="2.2"/><path d="M15 5.8H7.6A1.8 1.8 0 0 0 5.8 7.6V15"/>',
     check: '<path d="M6 12.6L10 16.4L18 8.2"/>',
@@ -65,23 +70,24 @@
     ban: '<circle cx="12" cy="12" r="7.2"/><path d="M7 17L17 7"/>',
     direct: '<path d="M4.8 12H15.8"/><path d="M12.4 8.4L16 12L12.4 15.6"/><circle class="d" cx="19.2" cy="12" r="1.35"/>',
     code: '<path d="M9 7.6L4.8 12L9 16.4"/><path d="M15 7.6L19.2 12L15 16.4"/>',
-    list: '<circle class="d" cx="6" cy="7.2" r="1.35"/><path d="M9.8 7.2H18.6"/><path d="M9.8 12H18.6"/><path d="M9.8 16.8H18.6"/>',
+    list: '<rect x="4.8" y="4.8" width="14.4" height="14.4" rx="3.2"/><circle class="d" cx="8.8" cy="9.7" r="1.3"/><path d="M11.6 9.7H15.4"/><path d="M8.6 14.3H15.4"/>',
     table: '<rect x="4.8" y="5.6" width="14.4" height="12.8" rx="2.2"/><path d="M4.8 10.2H19.2"/><path d="M10.2 10.2V18.4"/>',
     history: '<path d="M5.7 12.4A6.4 6.4 0 1 0 7.6 7.4"/><path d="M5.4 4.6V8.2H9"/><path d="M12 8.6V12.2L14.4 13.8"/>',
     key: '<circle cx="8.4" cy="12" r="3.4"/><path d="M11.8 12H19.2"/><path d="M16.2 12V15"/><path d="M19.2 12V14.2"/>',
     user: '<circle cx="12" cy="8.8" r="3.4"/><path d="M5.8 19.2C6.8 15.8 9 14.2 12 14.2C15 14.2 17.2 15.8 18.2 19.2"/>',
-    stack: '<rect x="5" y="8.6" width="14" height="10.4" rx="2.2"/><path d="M7.6 5.4H16.4"/><circle class="d" cx="15.6" cy="13.8" r="1.3"/>',
+    stack: '<rect x="5" y="8.6" width="14" height="10.4" rx="2.2"/><path d="M7.6 5.4H16.4"/>',
+    app: '<rect x="4.4" y="5" width="15.2" height="10.8" rx="2.4"/><path d="M12 15.8V19.2"/><path d="M8.6 19.2H15.4"/>',
     help: '<circle cx="12" cy="12" r="7.6"/><path d="M9.8 9.9A2.3 2.3 0 1 1 12.9 12.1C12.3 12.4 12 12.9 12 13.6"/><circle class="d" cx="12" cy="16.4" r="1.1"/>',
 
     /* ---- metrics / domain ---- */
     download: '<path d="M12 5.8V15.4"/><path d="M8.8 12.2L12 15.4L15.2 12.2"/><path d="M7.74 18.5A4.7 1.9 0 0 0 16.26 18.5"/>',
     upload: '<path d="M12 18.2V8.6"/><path d="M8.8 11.8L12 8.6L15.2 11.8"/><path d="M16.26 5.5A4.7 1.9 0 0 0 7.74 5.5"/>',
     shield: '<path d="M12 4.6L18.2 7V12.2C18.2 15.8 15.6 18.2 12 19.4C8.4 18.2 5.8 15.8 5.8 12.2V7Z"/><circle class="d" cx="12" cy="12" r="1.7"/>',
-    killswitch: '<path d="M12 5L17.8 7.5L17 14L12 18.8L6.8 14L6.2 7.5L12 5"/><path d="M8.8 15.5L15.5 8.2"/>',
+    killswitch: '<path d="M12 4.6L18.2 7V12.2C18.2 15.8 15.6 18.2 12 19.4C8.4 18.2 5.8 15.8 5.8 12.2V7Z"/><path d="M12.8 8.4L10.2 12.4H13.8L11.2 16.4"/>',
     'mode-system': '<path d="M12.4 5.8H16.6A2.4 2.4 0 0 1 19 8.2V16.2A2.4 2.4 0 0 1 16.6 18.6H8.6A2.4 2.4 0 0 1 6.2 16.2V12.2"/><path d="M4.8 4.8L10.6 10.6"/><path d="M10.8 6.6V10.8H6.6"/><circle class="d" cx="14.8" cy="14.6" r="1.35"/>',
     'mode-tun': '<rect x="5" y="5" width="14" height="14" rx="4.6"/><circle class="d" cx="12" cy="12" r="2.1"/>',
     'mode-mixed': '<path d="M5.4 8.4H10.8"/><path d="M10.8 8.4C12.8 8.4 12.8 5.8 17.4 5.8"/><path d="M5.4 15.6H10.8"/><path d="M10.8 15.6C12.8 15.6 12.8 18.2 17.4 18.2"/><circle class="d" cx="17.4" cy="12" r="1.35"/>',
-    pool: '<circle cx="7.6" cy="7.6" r="2.3"/><circle cx="16.4" cy="7.6" r="2.3"/><circle cx="7.6" cy="16.4" r="2.3"/><circle class="d" cx="16.4" cy="16.4" r="2.3"/>',
+    pool: '<circle class="d" cx="12" cy="6.2" r="2.2"/><circle cx="6.2" cy="16.6" r="2.3"/><circle cx="17.8" cy="16.6" r="2.3"/><path d="M10.1 9.6L8.1 13.2"/><path d="M13.9 9.6L15.9 13.2"/><path d="M10.1 16.6H13.9"/>',
     route: '<circle class="d" cx="5.4" cy="8" r="1.5"/><path d="M8.2 8H10.2C13.4 8 11.8 16 15.2 16H16.6"/><circle cx="19" cy="16" r="2"/>',
     globe: '<circle cx="12" cy="12" r="7.4"/><path d="M4.6 12H19.4"/><path d="M12 4.6C9.7 7 9.7 17 12 19.4"/><path d="M12 4.6C14.3 7 14.3 17 12 19.4"/>',
     pulse: '<path d="M4.4 12.6H7.7L9.8 8.1L13.1 16.6L15 12.6H17"/><circle class="d" cx="19.5" cy="12.6" r="1.35"/>',

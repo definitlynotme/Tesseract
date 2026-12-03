@@ -406,7 +406,7 @@ import { modeSwitchOn, modeAfterSwitch } from '../data/static.js';
       </div>
       <button class="cell" id="ov-ks" type="button" data-i18n-attr="aria-label:overview.ks.aria">
         <span class="cell-in">
-          <span class="cell-row"><span class="cell-lab">${I('shield')}${txt('overview.ks.label')}</span><span class="cell-val" id="ov-ks-val"><span class="sdot" id="ov-ks-dot"></span><span id="ov-ks-t"></span></span></span>
+          <span class="cell-row"><span class="cell-lab">${I('killswitch')}${txt('overview.ks.label')}</span><span class="cell-val" id="ov-ks-val"><span class="sdot" id="ov-ks-dot"></span><span id="ov-ks-t"></span></span></span>
           <span class="cell-hint"><span id="ov-ks-hint"></span></span>
         </span>
         ${I('chevron', 14, 'go')}

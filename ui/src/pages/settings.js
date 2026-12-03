@@ -123,7 +123,7 @@ import { releaseNotesFor } from '../i18n/release_notes.js';
     { id: 'set-nodes', key: 'nodes', icon: 'pool' },
     { id: 'set-safety', key: 'safety', icon: 'shield' },
     { id: 'set-alerts', key: 'alerts', icon: 'bell' },
-    { id: 'set-app', key: 'app', icon: 'stack' },
+    { id: 'set-app', key: 'app', icon: 'app' },
   ];
   const secTitle = key => (key === 'alerts' ? t('alerts.notify.sec.title') : t(`settings.sec.${key}.title`));
   /* the TUN adapter (tun, and mixed = TUN + system proxy) needs administrator rights (D.modes[v].admin, static) */
@@ -3011,7 +3011,7 @@ import { releaseNotesFor } from '../i18n/release_notes.js';
     const cmd = (id, en, o) => Object.assign({ id: `set-${id.replace(/_/g, '-')}`, group: 'settings', label: () => t(`settings.palette.${id}`),
       get keywords() { return `${en} ${t(`settings.palette.keywords.${id}`)}`; } }, o);
     T.cmd.register([
-      cmd('go_ks', 'killswitch whitelist', { icon: 'shield', run: go('killswitch') }),
+      cmd('go_ks', 'killswitch whitelist', { icon: 'killswitch', run: go('killswitch') }),
       cmd('go_rules', 'rules routing', { icon: 'route', run: go('rules') }),
       cmd('go_dns', 'dns resolver', { icon: 'globe', run: go('dns') }),
       cmd('go_lat', 'latency', { icon: 'pulse', run: go('latency') }),

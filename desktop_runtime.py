@@ -517,6 +517,14 @@ CORE_HEALTH_RESTART_LOCK_WAIT_S = 2.0
 CORE_HEALTH_DEFER_LOG_INTERVAL_S = 30.0
 _INITIAL_FINAL_EXIT_ACTIVATION_PATH_REVISION = "authority_host_capture_v2"
 _INITIAL_EGRESS_ADMISSION_DEADLINE_SECONDS = 15.0
+# A terminal initial admission whose cause can pass by waiting (a FINAL-EXIT
+# probe or TLS timeout, the route moving under the verifier) runs again on the
+# same Core after these delays, one re-admission per delay.  After the last one
+# the admission waits for new evidence as before: a provider, network or Core
+# change, or a stop and start.
+_INITIAL_EGRESS_ADMISSION_RETRY_DELAYS_SECONDS = (
+    5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 300.0, 300.0,
+)
 # One authoritative FINAL-EXIT 204 through the fallback layers (_probe_mihomo_mixed_port); a
 # selected Gateway gets the startup probe timeout instead (_final_exit_probe_budget_seconds).
 FINAL_EXIT_PROBE_BUDGET_SECONDS = 1.5
@@ -998,6 +1006,35 @@ class _RuntimeProbeBudgetUnavailable(Tier3CoreProbeIndeterminate):
         self.probe_indeterminate_reason = str(probe_indeterminate_reason)
 
 
+_PASSES_BY_WAITING_ATTRIBUTE = "tesseract_passes_by_waiting"
+
+
+def _passes_by_waiting(exc: BaseException) -> BaseException:
+    """Mark a verification failure that a later attempt need not see again.
+
+    FINAL-EXIT probes that failed or timed out, and a route that moved under
+    the verifier, say nothing lasting about the route.  A refused Windows
+    proxy setting or a missing probe configuration does, and stays unmarked.
+    The exception type is kept: logs and readiness reasons name it.
+    """
+
+    try:
+        setattr(exc, _PASSES_BY_WAITING_ATTRIBUTE, True)
+    except Exception:
+        pass
+    return exc
+
+
+def _initial_admission_failure_passes_by_waiting(exc: BaseException) -> bool:
+    """Whether a terminal initial admission may run again on the same Core."""
+
+    if isinstance(exc, RuntimeStartCancelled):
+        return False
+    if isinstance(exc, (TimeoutError, _RuntimeProbeBudgetUnavailable)):
+        return True
+    return bool(getattr(exc, _PASSES_BY_WAITING_ATTRIBUTE, False))
+
+
 class _RuntimeFailbackDeferred(RuntimeError):
     """A current failure confirmation has priority over passive promotion."""
 
@@ -1279,6 +1316,34 @@ class _InitialEgressAdmissionLease:
     worker_token: tuple[int, ...]
     deadline_monotonic: float
     authority_key: tuple[Any, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _InitialEgressAdmissionRetry:
+    """One scheduled re-admission on the Core whose admission failed.
+
+    The owner fields are the failed lease's: a stop, a newer lifecycle or
+    runtime generation, or another Core generation or process ends the series.
+    """
+
+    lifecycle_revision: int
+    runtime_generation: int
+    core_generation: int
+    process_pid: int
+    process_generation: int
+    authority_key: tuple[Any, ...]
+    attempt: int
+    due_monotonic: float
+
+    @property
+    def owner(self) -> tuple[int, int, int, int, int]:
+        return (
+            self.lifecycle_revision,
+            self.runtime_generation,
+            self.core_generation,
+            self.process_pid,
+            self.process_generation,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1961,6 +2026,15 @@ class DesktopRuntime:
         self._tier3_standby_activation_facility_hold = False
         self._tier3_standby_activation_hold_kind = ""
         self._tier3_standby_activation_last_reason = ""
+        # The bounded re-admission series after a terminal initial admission
+        # (_schedule_initial_egress_admission_retry): the scheduled one, the
+        # Core it belongs to and how many it has started there.
+        self._initial_egress_admission_retry_lock = threading.Lock()
+        self._initial_egress_admission_retry: (
+            _InitialEgressAdmissionRetry | None
+        ) = None
+        self._initial_egress_admission_retry_owner: tuple[int, ...] | None = None
+        self._initial_egress_admission_retries_started = 0
         # A full FINAL-EXIT failure is already the incident trigger.  Recovery
         # owns the bounded candidate confirmation budget; repeating the failed
         # leaf here only creates duplicate monitor work against stale authority.
@@ -2314,6 +2388,9 @@ class DesktopRuntime:
             self._tier3_egress_activation_pending_key = None
             self._tier3_egress_activation_active_key = None
             self._tier3_egress_activation_generation += 1
+        # A stop or exit ends a re-admission series; a later start begins its
+        # own with a new Core.
+        self._clear_initial_egress_admission_retries()
         with self._tier3_pool_sync_lock:
             self._tier3_pool_sync_pending = False
             self._tier3_pool_sync_last_requested_at = 0.0
@@ -4016,10 +4093,21 @@ class DesktopRuntime:
             active=self.system_proxy.active,
         )
         if plan.wanted:
-            try:
-                self.enable_system_proxy()
-            except Exception:
-                raise
+            enabled = self.enable_system_proxy()
+            if isinstance(enabled, dict) and enabled.get("stale_record_replaced"):
+                # A diagnostic that cannot be written must not fail the capture.
+                try:
+                    log_raw_diagnostic(
+                        self.logger,
+                        "warning",
+                        "Replaced a system proxy record left by an earlier "
+                        "capture: the Windows proxy had been switched off since, "
+                        "so the current setting is the one restored at stop "
+                        "(state=%s)",
+                        enabled.get("state"),
+                    )
+                except Exception:
+                    pass
             if self.stop_event.is_set():
                 self.restore_system_proxy()
                 raise RuntimeStartCancelled(
@@ -4034,8 +4122,19 @@ class DesktopRuntime:
                     self.restore_system_proxy()
                 except Exception:
                     pass
+                # The enable answer says why (e.g. not_owned/proxy_taken_over
+                # while another client's proxy is live); without it a refusal
+                # and a write Windows did not keep read the same in the log.
+                detail = ""
+                if isinstance(enabled, dict) and enabled.get("state"):
+                    detail = " (enable={}{})".format(
+                        enabled.get("state"),
+                        "/" + str(enabled.get("error_code"))
+                        if enabled.get("error_code") else "",
+                    )
                 raise RuntimeError(
                     "Windows system proxy did not retain the Tesseract target"
+                    + detail
                 )
             return
         self.logger.info(
@@ -4443,13 +4542,22 @@ class DesktopRuntime:
                 ),
             }
 
-        return self._run_brokered_runtime_probe(
-            probe,
-            priority=priority,
-            queue_timeout_seconds=min(0.5, remaining),
-            socket_start_timeout_seconds=min(0.5, remaining),
-            execution_deadline_monotonic=execution_deadline,
-        )
+        try:
+            return self._run_brokered_runtime_probe(
+                probe,
+                priority=priority,
+                queue_timeout_seconds=min(0.5, remaining),
+                socket_start_timeout_seconds=min(0.5, remaining),
+                execution_deadline_monotonic=execution_deadline,
+            )
+        except RuntimeStartCancelled:
+            raise
+        except Exception as exc:
+            # Windows still pointed at this Core when the request started, so
+            # a failed or timed-out request is data-plane evidence, unlike the
+            # refusals above.
+            _passes_by_waiting(exc)
+            raise
 
     def _runtime_traffic_capture_wanted(self) -> bool:
         """Return whether the selected client mode needs a capture config.
@@ -5403,30 +5511,6 @@ class DesktopRuntime:
                 "System proxy capture remained active before FINAL-EXIT admission"
             )
 
-    def _read_core_version_before_launch(self, runner: Any) -> None:
-        """Read the Core's version; a ``mihomo -v`` that runs out of time is not a failure.
-
-        The version only labels the Core (core.info, Settings > Version).  A
-        momentary stall of the computer can keep ``mihomo -v`` past its 5 s
-        limit even when the same binary has just run the Gateway chain checks,
-        and up to 0.1.9 that failed the whole runtime start with an
-        "unexpected" error.  The launch that follows waits for the Core's port
-        under its own deadline, so a query that runs out of time only leaves
-        the version unknown until the next Core start.  A missing binary or a
-        query that fails outright still fails the start.
-        """
-
-        try:
-            runner.get_version()
-        except subprocess.TimeoutExpired as exc:
-            log_raw_diagnostic(
-                self.logger,
-                "warning",
-                "Mihomo version query did not finish within %ss; "
-                "launching the Core with its version unknown",
-                exc.timeout,
-            )
-
     def _start_core_once(self) -> dict[str, object]:
         if not self.manager:
             raise RuntimeError("manager service is not running")
@@ -5438,7 +5522,13 @@ class DesktopRuntime:
         # policy) now and let the qualification apply itself by a hot reload.
         self._schedule_dns_resolver_plan(reason="core_start")
         runner = self._get_core_runner()
-        self._read_core_version_before_launch(runner)
+        # No `mihomo -v` before the launch (the bootstrap Core skips it too).
+        # Nothing displays its answer: core.info takes the version from
+        # core_fact(), which has none.  On some computers `mihomo -v` does not
+        # end within its 5 s limit although the same binary starts and listens
+        # in time (the Gateway chain helpers have the same 5 s limit), so up to
+        # 0.1.9 every start failed there and 0.1.10 still lost those 5 s on
+        # each Core start and restart.  A missing binary fails in runner.start().
         proxy_config = self._system_proxy_config()
         host = str(proxy_config.get("host", "127.0.0.1"))
         port = self._client_mixed_port()
@@ -7746,29 +7836,29 @@ class DesktopRuntime:
                         runtime_config_path=self._current_mihomo_runtime_config_path(),
                     )
                 except Exception as exc:
-                    raise RuntimeControllerReadbackError(
+                    raise _passes_by_waiting(RuntimeControllerReadbackError(
                         "runtime FINAL-EXIT route readiness is unavailable"
-                    ) from exc
+                    )) from exc
             except Exception as exc:
-                raise RuntimeControllerReadbackError(
+                raise _passes_by_waiting(RuntimeControllerReadbackError(
                     "runtime FINAL-EXIT route readiness is unavailable"
-                ) from exc
+                )) from exc
         if (
             expected_worker_token is not None
             and not self._runtime_worker_token_is_current(expected_worker_token)
         ):
-            raise RuntimeControllerReadbackError(
+            raise _passes_by_waiting(RuntimeControllerReadbackError(
                 "runtime FINAL-EXIT verifier was superseded"
-            )
+            ))
         if expected_snapshot is not None:
             current = self._runtime_egress_coordinator.current_route_snapshot()
             if (
                 current is None
                 or current.snapshot_key != expected_snapshot.snapshot_key
             ):
-                raise RuntimeControllerReadbackError(
+                raise _passes_by_waiting(RuntimeControllerReadbackError(
                     "runtime FINAL-EXIT route changed before verification"
-                )
+                ))
 
         urls = list(self._default_probe_urls())
         if not urls:
@@ -7854,18 +7944,18 @@ class DesktopRuntime:
                     expected_worker_token
                 )
             ):
-                raise RuntimeControllerReadbackError(
+                raise _passes_by_waiting(RuntimeControllerReadbackError(
                     "runtime FINAL-EXIT verifier was superseded"
-                )
+                ))
             if expected_snapshot is not None:
                 current = self._runtime_egress_coordinator.current_route_snapshot()
                 if (
                     current is None
                     or current.snapshot_key != expected_snapshot.snapshot_key
                 ):
-                    raise RuntimeControllerReadbackError(
+                    raise _passes_by_waiting(RuntimeControllerReadbackError(
                         "runtime FINAL-EXIT route changed during verification"
-                    )
+                    ))
             successes = [
                 dict(value)
                 for value in observed
@@ -7881,7 +7971,7 @@ class DesktopRuntime:
                 result["successful_destinations"] = len(successes)
                 result["probe_results"] = successes
                 return result
-            raise RuntimeError(
+            raise _passes_by_waiting(RuntimeError(
                 "; ".join(
                     value for value in observed_failures if value
                 )[:512]
@@ -7889,7 +7979,7 @@ class DesktopRuntime:
                     "runtime FINAL-EXIT did not complete the required "
                     f"independent 204 probes ({len(successes)}/{required})"
                 )
-            )
+            ))
         # Do not leave a losing hedge running after the caller has committed a
         # route lease.  That orphan used to retain one global socket slot and
         # race the incident's follow-up confirmation.  A selected replacement
@@ -7923,18 +8013,18 @@ class DesktopRuntime:
                     expected_worker_token
                 )
             ):
-                raise RuntimeControllerReadbackError(
+                raise _passes_by_waiting(RuntimeControllerReadbackError(
                     "runtime FINAL-EXIT verifier was superseded"
-                )
+                ))
             if expected_snapshot is not None:
                 current = self._runtime_egress_coordinator.current_route_snapshot()
                 if (
                     current is None
                     or current.snapshot_key != expected_snapshot.snapshot_key
                 ):
-                    raise RuntimeControllerReadbackError(
+                    raise _passes_by_waiting(RuntimeControllerReadbackError(
                         "runtime FINAL-EXIT route changed during verification"
-                    )
+                    ))
             result = dict(value) if isinstance(value, dict) else {"result": value}
             result["runtime_verifier"] = True
             result["hedged_destinations"] = len(exclusions)
@@ -7945,13 +8035,13 @@ class DesktopRuntime:
                 if len(successes) > 1:
                     result["probe_results"] = successes
                 return result
-        raise RuntimeError(
+        raise _passes_by_waiting(RuntimeError(
             "; ".join(failures[:2])
             or (
                 "runtime FINAL-EXIT did not complete the required independent "
                 f"204 probes ({len(successes)}/{required})"
             )
-        )
+        ))
 
     def _tier3_proxy_name_pairs(self) -> list[tuple[str, Any]]:
         manager = self.manager
@@ -10693,11 +10783,309 @@ class DesktopRuntime:
             self._initial_egress_activation_deferred_core_generation = -1
         return self._request_initial_egress_admission()
 
+    def _clear_initial_egress_admission_retries(self) -> None:
+        """End the re-admission series: none scheduled, none started."""
+
+        lock = getattr(self, "_initial_egress_admission_retry_lock", None)
+        with lock if lock is not None else nullcontext():
+            self._initial_egress_admission_retry = None
+            self._initial_egress_admission_retry_owner = None
+            self._initial_egress_admission_retries_started = 0
+
+    def _schedule_initial_egress_admission_retry(
+        self,
+        admission_lease: _InitialEgressAdmissionLease,
+        exc: BaseException,
+        *,
+        activation_generation: int,
+    ) -> _InitialEgressAdmissionRetry | None:
+        """Plan the next bounded re-admission after a terminal initial admission.
+
+        Up to 0.1.10, one TLS handshake timeout in the first admission's
+        FINAL-EXIT probes left the service in DATA_PLANE_FAILED, drawn as
+        "starting", until it was stopped; nothing ran the admission again on
+        that Core in between.  A cause that passes by waiting now runs it again on the same
+        Core, without a Core restart, after each delay of
+        _INITIAL_EGRESS_ADMISSION_RETRY_DELAYS_SECONDS in turn; the monitor
+        tick starts it (_maybe_start_initial_egress_admission_retry).  A cause
+        that waiting cannot change (the Windows proxy refused because another
+        client's proxy is live, a policy the Core cannot serve) is not retried
+        and also cancels a re-admission still scheduled.
+        """
+
+        lock = getattr(self, "_initial_egress_admission_retry_lock", None)
+        if (
+            lock is None
+            or not self._runtime_uses_early_single_coordinator()
+            or not isinstance(admission_lease, _InitialEgressAdmissionLease)
+        ):
+            return None
+        limit = len(_INITIAL_EGRESS_ADMISSION_RETRY_DELAYS_SECONDS)
+        error_type = type(exc).__name__
+        if not _initial_admission_failure_passes_by_waiting(exc):
+            with lock:
+                self._initial_egress_admission_retry = None
+            self._record_tier3_initial_activation_stage(
+                "retry_not_scheduled",
+                activation_generation=int(activation_generation),
+                error_type=error_type,
+                reason="the cause does not pass by waiting",
+            )
+            return None
+        owner_record = _InitialEgressAdmissionRetry(
+            lifecycle_revision=int(admission_lease.lifecycle_revision),
+            runtime_generation=int(admission_lease.runtime_generation),
+            core_generation=int(admission_lease.core_generation),
+            process_pid=int(admission_lease.process_pid),
+            process_generation=int(admission_lease.process_generation),
+            authority_key=tuple(admission_lease.authority_key),
+            attempt=0,
+            due_monotonic=0.0,
+        )
+        if self._initial_egress_admission_retry_end_reason(owner_record):
+            # A stop or a newer Core already ended this lease's series.
+            return None
+        owner = owner_record.owner
+        delay = 0.0
+        retry: _InitialEgressAdmissionRetry | None = None
+        with lock:
+            if self._initial_egress_admission_retry_owner != owner:
+                # Another Core (or run) starts its own series.
+                self._initial_egress_admission_retry_owner = owner
+                self._initial_egress_admission_retries_started = 0
+            started = int(self._initial_egress_admission_retries_started or 0)
+            if started < limit:
+                delay = float(_INITIAL_EGRESS_ADMISSION_RETRY_DELAYS_SECONDS[started])
+                retry = _dataclass_replace(
+                    owner_record,
+                    attempt=started + 1,
+                    due_monotonic=time.monotonic() + delay,
+                )
+            self._initial_egress_admission_retry = retry
+        if retry is None:
+            self._record_tier3_initial_activation_stage(
+                "retry_exhausted",
+                activation_generation=int(activation_generation),
+                error_type=error_type,
+                reason=(
+                    f"{limit} re-admissions on this Core ended without a "
+                    "verified route"
+                ),
+                retry_limit=limit,
+            )
+            return None
+        self._record_tier3_initial_activation_stage(
+            "retry_scheduled",
+            activation_generation=int(activation_generation),
+            error_type=error_type,
+            reason=(
+                f"re-admission {retry.attempt}/{limit} on the same Core "
+                f"in {delay:g}s"
+            ),
+            retry_attempt=int(retry.attempt),
+            retry_limit=limit,
+            retry_delay_seconds=delay,
+        )
+        return retry
+
+    def _take_initial_egress_admission_retry(
+        self,
+        retry: _InitialEgressAdmissionRetry,
+        *,
+        started: bool = False,
+    ) -> bool:
+        """Remove exactly this scheduled re-admission; count it if it starts."""
+
+        lock = getattr(self, "_initial_egress_admission_retry_lock", None)
+        with lock if lock is not None else nullcontext():
+            if getattr(self, "_initial_egress_admission_retry", None) is not retry:
+                return False
+            self._initial_egress_admission_retry = None
+            if started and self._initial_egress_admission_retry_owner == retry.owner:
+                self._initial_egress_admission_retries_started = max(
+                    int(self._initial_egress_admission_retries_started or 0),
+                    int(retry.attempt),
+                )
+            return True
+
+    def _initial_egress_admission_retry_end_reason(
+        self,
+        retry: _InitialEgressAdmissionRetry,
+    ) -> str:
+        """Why a scheduled re-admission may no longer run, or "" if it may."""
+
+        if (
+            self.stop_event.is_set()
+            or not bool(getattr(self, "running", False))
+            or not bool(getattr(self, "_desired_running", True))
+            or bool(getattr(self, "_stop_request_pending", False))
+        ):
+            return "runtime stop requested"
+        if (
+            int(getattr(self, "_lifecycle_revision", 0) or 0)
+            != retry.lifecycle_revision
+            or int(getattr(self, "_runtime_generation", 0) or 0)
+            != retry.runtime_generation
+        ):
+            return "runtime lifecycle changed"
+        with self._core_lifecycle_lock:
+            core_generation = int(self._core_generation)
+        if core_generation != retry.core_generation:
+            return "Mihomo Core generation changed"
+        runner = getattr(self, "core_runner", None)
+        try:
+            running = bool(runner is not None and runner.is_running())
+            status = runner.status() if running else {}
+        except Exception:
+            running, status = False, {}
+        if (
+            not running
+            or int(status.get("pid") or 0) != retry.process_pid
+            or int(status.get("process_generation") or 0)
+            != retry.process_generation
+        ):
+            return "Mihomo process changed"
+        return ""
+
+    def _release_initial_egress_admission_retry_hold(
+        self,
+        retry: _InitialEgressAdmissionRetry,
+    ) -> bool:
+        """Lift the hold the failed admission left, and only that one.
+
+        The terminal recorded an activation hold on its authority key, so
+        polling and unchanged callbacks cannot reopen it; the scheduled
+        re-admission is the opening that hold waits for.  A hold this series
+        did not record on the current key (a local facility or controller
+        hold) keeps the admission closed until its own evidence reopens it.
+        """
+
+        current_key = tuple(self._tier3_standby_activation_key())
+        with self._tier3_egress_activation_lock:
+            failure_key = self._tier3_standby_activation_failure_key
+            if failure_key is None or not self._tier3_standby_activation_facility_hold:
+                return True
+            if (
+                self._tier3_standby_activation_hold_kind == "activation_hold"
+                and tuple(failure_key) == tuple(retry.authority_key)
+            ):
+                self._tier3_standby_activation_failure_key = None
+                self._tier3_standby_activation_retry_stage = 0
+                self._tier3_standby_activation_retry_at = 0.0
+                self._tier3_standby_activation_facility_hold = False
+                self._tier3_standby_activation_hold_kind = ""
+                self._tier3_standby_activation_last_reason = ""
+                self._tier3_runtime_qualification_retry_at = 0.0
+                return True
+            return tuple(failure_key) != current_key
+
+    def _maybe_start_initial_egress_admission_retry(self) -> bool:
+        """Start the scheduled re-admission once it is due (monitor tick).
+
+        It starts only while the failed admission's terminal still stands: the
+        same lifecycle and Core process, the no-capture standby, readiness
+        DATA_PLANE_FAILED and no admission queued or running.  A stop, a newer
+        lifecycle or another Core ends the series, and so does a verified route
+        from any admission; another admission's terminal reschedules it.
+        """
+
+        lock = getattr(self, "_initial_egress_admission_retry_lock", None)
+        if lock is None:
+            return False
+        with lock:
+            retry = self._initial_egress_admission_retry
+            series_open = bool(
+                retry is not None
+                or int(self._initial_egress_admission_retries_started or 0) > 0
+            )
+        if not series_open:
+            return False
+        if self._runtime_initial_activation_was_completed():
+            with lock:
+                if self._initial_egress_admission_retry is retry:
+                    self._initial_egress_admission_retry = None
+                    self._initial_egress_admission_retry_owner = None
+                    self._initial_egress_admission_retries_started = 0
+            return False
+        if retry is None:
+            return False
+        end_reason = self._initial_egress_admission_retry_end_reason(retry)
+        if end_reason:
+            if self._take_initial_egress_admission_retry(retry):
+                self._record_tier3_initial_activation_stage(
+                    "retry_cancelled",
+                    reason=end_reason,
+                    retry_attempt=int(retry.attempt),
+                )
+            return False
+        if time.monotonic() < float(retry.due_monotonic):
+            return False
+        readiness = getattr(self, "_runtime_egress_readiness", None)
+        if (
+            getattr(readiness, "state", None)
+            is not RuntimeEgressReadinessState.DATA_PLANE_FAILED
+            or bool(getattr(readiness, "validation_active", False))
+            or self._current_core_runtime_phase() != "formal_no_capture"
+        ):
+            return False
+        with self._tier3_egress_activation_lock:
+            worker = self._tier3_egress_activation_thread
+            busy = bool(
+                self._tier3_egress_activation_pending
+                or self._tier3_egress_activation_worker_running
+                or self._tier3_egress_activation_active_generation
+            )
+            generation_before = int(self._tier3_egress_activation_generation)
+        # A worker still inside an expired admission (the deadline watchdog
+        # ended its lease) finishes before another one starts.
+        if busy or (worker is not None and worker.is_alive()):
+            return False
+        if not self._release_initial_egress_admission_retry_hold(retry):
+            return False
+        if not self._take_initial_egress_admission_retry(retry, started=True):
+            return False
+        limit = len(_INITIAL_EGRESS_ADMISSION_RETRY_DELAYS_SECONDS)
+        self._record_tier3_initial_activation_stage(
+            "retry_started",
+            reason=f"re-admission {retry.attempt}/{limit} on the same Core",
+            retry_attempt=int(retry.attempt),
+            retry_limit=limit,
+        )
+        self._queue_tier3_egress_activation()
+        with self._tier3_egress_activation_lock:
+            queued = bool(
+                int(self._tier3_egress_activation_generation)
+                != generation_before
+                or self._tier3_egress_activation_pending
+                or self._tier3_egress_activation_worker_running
+            )
+        if not queued:
+            # The queue's lifecycle gates turned it away (they log why); like
+            # any terminal, the admission then waits for new evidence.
+            self._record_tier3_initial_activation_stage(
+                "retry_not_started",
+                reason="the admission queue did not accept the re-admission",
+                retry_attempt=int(retry.attempt),
+            )
+            return False
+        return True
+
     def _maybe_retry_tier3_standby_activation(self) -> None:
         if self._runtime_uses_early_single_coordinator():
             # The repair profile is event-driven.  A failed immutable startup
             # lease is terminal until provider version, Core generation or a
-            # user validation request supplies new evidence.
+            # user validation request supplies new evidence, apart from the
+            # bounded re-admission series that a cause which passes by
+            # waiting schedules on the same Core.
+            try:
+                self._maybe_start_initial_egress_admission_retry()
+            except Exception:
+                log_raw_diagnostic(
+                    self.logger,
+                    "warning",
+                    "Initial FINAL-EXIT re-admission check failed",
+                    exc_info=True,
+                )
             return
         manager = self.manager
         runner = self.core_runner
@@ -12628,7 +13016,9 @@ class DesktopRuntime:
         verifies the selected leaf, and only when necessary tries the
         Core-loaded alternatives in policy order.  It may commit at most two
         selector actions and never mutates Manager health, creates REJECT,
-        acquires recovery pressure, reloads for health, or schedules a retry.
+        acquires recovery pressure, reloads for health, or schedules a retry;
+        a bounded re-admission after its terminal is the worker's
+        (_schedule_initial_egress_admission_retry).
         """
 
         deadline = float(admission_lease.deadline_monotonic)
@@ -13168,6 +13558,9 @@ class DesktopRuntime:
             if capture_wanted:
                 self._note_system_proxy_capture_served()
             self._reset_tier3_standby_activation_failure()
+            # A verified route ends any re-admission series; a later failure
+            # on this Core starts a new one.
+            self._clear_initial_egress_admission_retries()
             self._record_tier3_initial_activation_stage(
                 "ready",
                 activation_generation=int(activation_generation),
@@ -14234,6 +14627,13 @@ class DesktopRuntime:
                 "deadline_terminal",
                 activation_generation=admission_lease.activation_generation,
             )
+            # An expired lease is a timeout: re-admit within the same bounded
+            # series once the stalled worker has finished.
+            self._schedule_initial_egress_admission_retry(
+                admission_lease,
+                TimeoutError(reason),
+                activation_generation=admission_lease.activation_generation,
+            )
 
         threading.Thread(
             target=watchdog,
@@ -14637,6 +15037,14 @@ class DesktopRuntime:
                             failure_stage="activation",
                             error_type=type(exc).__name__,
                             reason=str(exc),
+                        )
+                        # Nothing else re-runs this admission until new
+                        # evidence arrives; a cause that passes by waiting
+                        # gets its bounded re-admissions on this Core.
+                        self._schedule_initial_egress_admission_retry(
+                            admission_lease,
+                            exc,
+                            activation_generation=int(activation_generation),
                         )
                 finally:
                     with self._tier3_egress_activation_lock:
@@ -46574,7 +46982,7 @@ class DesktopRuntime:
                     raise BootstrapPrerequisiteError(
                         "mihomo controller is required for same-process bootstrap promotion"
                     )
-                self._read_core_version_before_launch(runner)
+                # No `mihomo -v` first: see _start_core_once.
                 runtime_config: Path | None = None
                 for listener_attempt in range(
                     max(

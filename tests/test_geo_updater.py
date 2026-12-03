@@ -464,7 +464,12 @@ class GeoDownloadPolicyTests(unittest.TestCase):
             self.assertEqual(len(script.opened), 3)
             # The second connection started while the first was still silent.
             self.assertLess(script.opened[1][2] - script.opened[0][2], 0.6)
-            self.assertLess(time.monotonic() - started, 2.4)
+            # Waiting for the dead proxies in turn reaches the third connection
+            # only at 3.0 s.  The race ends about 1.2 s in (the first dead proxy
+            # fails at 1.0 s), plus up to 0.5 s for the silent second to settle:
+            # about 1.7 s here, 2.406 s on the busy release runner (0.1.10,
+            # release run 46154912930, attempt 1), where 2.4 s was the limit.
+            self.assertLess(time.monotonic() - started, 2.9)
 
     def test_connections_that_never_answer_end_the_asset(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

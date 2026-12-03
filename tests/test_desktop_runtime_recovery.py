@@ -4853,32 +4853,36 @@ proxies:
         runtime._verify_final_exit_identity = lambda **_kwargs: {"state": "complete"}
         return runtime
 
-    def test_start_core_launches_when_the_version_query_runs_out_of_time(self) -> None:
-        # 0.1.9: the first start after the update spent more than 5 s in
-        # `mihomo -v` and the whole runtime start failed.  The version only
-        # labels the Core; the launch has its own readiness deadline.
-        class SlowVersionRunner(FakeLifecycleCoreRunner):
-            def get_version(self):
-                raise subprocess.TimeoutExpired(["mihomo.exe", "-v"], 5.0)
+    class VersionQueryRunner(FakeLifecycleCoreRunner):
+        """A Core whose `mihomo -v` never ends in time, as on the computers
+        where up to 0.1.9 every start failed while the same binary started
+        and listened normally."""
 
+        def __init__(self) -> None:
+            super().__init__()
+            self.version_queries = 0
+
+        def get_version(self):
+            self.version_queries += 1
+            raise subprocess.TimeoutExpired(["mihomo.exe", "-v"], 5.0)
+
+    def test_start_core_launches_without_a_version_query(self) -> None:
+        runner = self.VersionQueryRunner()
         with tempfile.TemporaryDirectory() as temp_dir:
-            runtime = self._formal_start_runtime(Path(temp_dir), SlowVersionRunner())
+            runtime = self._formal_start_runtime(Path(temp_dir), runner)
 
-            with self.assertLogs(runtime.logger, level="WARNING") as logs:
-                status = runtime.start_core()
+            status = runtime.start_core()
             self.assertTrue(runtime._wait_for_tier3_egress_activation(timeout=30.0))
 
             self.assertTrue(status["running"])
-            self.assertTrue(runtime.core_runner.started)
+            self.assertTrue(runner.started)
+            self.assertEqual(runner.version_queries, 0)
             self.assertEqual(runtime._current_core_runtime_phase(), "formal_no_capture")
-            self.assertTrue(any(
-                "Mihomo version query did not finish within 5.0s" in line
-                for line in logs.output
-            ))
 
     def test_start_core_still_fails_when_the_core_binary_is_missing(self) -> None:
+        # MihomoCoreRunner.start raises this before creating any process.
         class MissingBinaryRunner(FakeLifecycleCoreRunner):
-            def get_version(self):
+            def start(self):
                 raise FileNotFoundError("mihomo binary not found: bin/mihomo.exe")
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -4887,14 +4891,10 @@ proxies:
             with self.assertRaises(FileNotFoundError):
                 runtime.start_core()
             self.assertFalse(runtime.core_runner.started)
+            self.assertFalse(runtime.core_runner.is_running())
 
-    def test_bootstrap_launches_when_the_version_query_runs_out_of_time(self) -> None:
-        # A first install has the same never-run binary as an update; the
-        # bootstrap Core used to report "failed safely" and fetch nothing.
-        class SlowVersionRunner(FakeLifecycleCoreRunner):
-            def get_version(self):
-                raise subprocess.TimeoutExpired(["mihomo.exe", "-v"], 5.0)
-
+    def test_bootstrap_launches_without_a_version_query(self) -> None:
+        runner = self.VersionQueryRunner()
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
             runtime = self._runtime(
@@ -4903,7 +4903,7 @@ proxies:
             )
             manager = FakeTier3Manager(collect_alive=False)
             runtime.manager = manager
-            runtime.core_runner = SlowVersionRunner()
+            runtime.core_runner = runner
             runtime_config = temp_path / "bootstrap.yaml"
             runtime_config.write_text(
                 build_bootstrap_clash_config(
@@ -4922,7 +4922,8 @@ proxies:
             proxy_url = runtime._runtime_source_fetch_proxy_provider("bootstrap")
 
             self.assertEqual(proxy_url, "http://127.0.0.1:7890")
-            self.assertTrue(runtime.core_runner.started)
+            self.assertTrue(runner.started)
+            self.assertEqual(runner.version_queries, 0)
             self.assertEqual(runtime._current_core_runtime_phase(), "bootstrap")
             self.assertEqual(
                 manager.tier3_last_collection_report["runtime_source_bootstrap_status"],

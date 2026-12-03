@@ -287,7 +287,8 @@ class SystemProxyManager:
                 _PROXY_WRITES_IN_FLIGHT -= 1
 
     def _transaction_result(self, state: str, code: str | None = None,
-                            current: ProxySettings | None = None) -> dict[str, Any]:
+                            current: ProxySettings | None = None,
+                            *, stale_record_replaced: bool = False) -> dict[str, Any]:
         self.last_error = code
         return {
             "enabled": self.enabled, "supported": self.supported,
@@ -298,6 +299,7 @@ class SystemProxyManager:
             "last_error": code, "state": state, "error_code": code,
             "remaining_count": None if state == "unknown" else int(self._journal_pending),
             "ok": code is None,
+            "stale_record_replaced": stale_record_replaced,
         }
 
     def _bind_journal(self, store) -> None:
@@ -318,6 +320,8 @@ class SystemProxyManager:
         return payload["system_proxy"], snapshot
 
     def enable_transaction(self, store) -> dict[str, Any]:
+        from runtime_state import ProxyJournalChanged
+
         with _proxy_transaction():
             self._bind_journal(store)
             if _PROXY_WRITES_REVOKED.is_set():
@@ -334,35 +338,60 @@ class SystemProxyManager:
             except Exception:
                 return self._transaction_result("unknown", "registry_read_failed")
             target = self.proxy_server()
+            replaced_entry = None
             if journal is not None:
                 entry, (old_target, original) = journal
-                if old_target != target:
+                if not current.enabled and current != original:
+                    # The recorded write is no longer in effect: after it,
+                    # Windows was switched off (in Settings, or by another
+                    # client turning its own proxy off), so nothing is served
+                    # through the Windows proxy and the recorded original
+                    # describes a setting that has since been replaced.  Take
+                    # what Windows shows now as the original, exactly like an
+                    # enable without a record, and replace the record.
+                    # Refusing here failed every later start: a record left
+                    # by an unclean exit only clears once Windows shows our
+                    # target or that original again, which nothing tells the
+                    # user to do.  Another client's live proxy (enabled, any
+                    # other server) is still never overwritten below.
+                    original = current
+                    owner = self._owner
+                    replaced_entry = entry
+                elif old_target != target:
                     return self._transaction_result("not_owned", "journal_target_conflict", current)
-                if not (current.enabled and current.server == target) and current != original:
+                elif not (current.enabled and current.server == target) and current != original:
                     return self._transaction_result("not_owned", "proxy_taken_over", current)
-                owner = entry.get("owner") or self._owner
+                else:
+                    owner = entry.get("owner") or self._owner
             else:
                 original = self.original_settings or current
                 owner = self._owner
             desired = ProxySettings(True, target, self.proxy_override())
             try:
                 store.save_proxy_snapshot(original=original, target=target,
-                                          owner=owner, phase="prepared")
+                                          owner=owner, phase="prepared",
+                                          expected=replaced_entry)
+            except ProxyJournalChanged:
+                return self._transaction_result("failed", "journal_changed", current)
             except Exception:
                 return self._transaction_result("failed", "journal_write_failed", current)
+            replaced = replaced_entry is not None
             self.original_settings = original
             self._journal_pending = True
             try:
                 # fsync may have taken long enough for another client to act.
                 observed = self.backend.read()
             except Exception:
-                return self._transaction_result("unknown", "registry_read_failed")
+                return self._transaction_result("unknown", "registry_read_failed",
+                                                stale_record_replaced=replaced)
             if observed != current:
-                return self._transaction_result("not_owned", "proxy_taken_over", observed)
+                return self._transaction_result("not_owned", "proxy_taken_over", observed,
+                                                stale_record_replaced=replaced)
             try:
                 self._write_settings(desired)
             except ProxyWritesRevoked:
-                return self._transaction_result("writes_revoked", "writes_revoked", current)
+                return self._transaction_result("writes_revoked", "writes_revoked", current,
+                                                stale_record_replaced=replaced)
             except Exception:
                 state, code, phase = "failed", "registry_write_failed", "write_failed"
                 try:
@@ -385,8 +414,10 @@ class SystemProxyManager:
                 store.save_proxy_snapshot(original=original, target=target,
                                           owner=owner, phase=phase)
             except Exception:
-                return self._transaction_result("failed", "journal_phase_write_failed", current)
-            return self._transaction_result(state, code, current)
+                return self._transaction_result("failed", "journal_phase_write_failed", current,
+                                                stale_record_replaced=replaced)
+            return self._transaction_result(state, code, current,
+                                            stale_record_replaced=replaced)
 
     def restore_transaction(self, store) -> dict[str, Any]:
         return self._restore_transaction(store)
