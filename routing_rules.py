@@ -17,9 +17,10 @@ Clash rule the list cannot express (``value`` "TYPE,payload" plus
 ``params``), compiled as it was written.
 
 Tesseract's own rules are never in the list: clash_formatter puts its system
-rules before it and ``MATCH,GENERAL`` after it, so a row only routes traffic
-Tesseract does not route itself. The page offers only the three actions; the
-proxy action is Tesseract's whole route (GENERAL).
+rules before it and ``MATCH,GENERAL`` after it (then a UDP REJECT for the
+flows GENERAL cannot carry), so a row only routes traffic Tesseract does not
+route itself. The page offers only the three actions; the proxy action is
+Tesseract's whole route (GENERAL).
 
 Without the key the legacy layout (the direct / proxy / reject lists in
 ``routing.rule_order``, then ``rule_sets`` and ``raw``) is read as a list

@@ -6779,7 +6779,7 @@ proxies:
             self.assertNotIn("GEOSITE,CN,DIRECT", parsed["rules"])
             self.assertNotIn("DOMAIN-SUFFIX,github.com,DIRECT", parsed["rules"])
             self.assertNotIn("DOMAIN-SUFFIX,telegram.me,DIRECT", parsed["rules"])
-            self.assertEqual(parsed["rules"][-1], "MATCH,GENERAL")
+            self.assertEqual(parsed["rules"][-2:], ["MATCH,GENERAL", "NETWORK,UDP,REJECT"])
             fallback = next(
                 group
                 for group in parsed["proxy-groups"]

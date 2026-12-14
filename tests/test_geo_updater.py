@@ -448,12 +448,13 @@ class GeoDownloadPolicyTests(unittest.TestCase):
             tmp = Path(temp_dir)
             updater = self._build(tmp)
             size = 64 * KIB
-            # The second dead proxy outlives the first by a second: a further
-            # connection opens only if it fails before the third has answered.
-            # With both at 1.0 s the third had 0.15 s to answer, too little on
-            # the busy release runner (0.1.9, release run 46034597007, attempt
-            # 3: 5 connections). Waiting for each in turn would take 3 s.
-            script = _Script([_Dead(1.0), _Dead(2.0), _Stream(size, 4096 * KIB)])
+            # The second dead proxy outlives the first by three seconds: a
+            # further connection opens only if it fails before the third has
+            # answered.  With both at 1.0 s the third had 0.15 s to answer, too
+            # little on the busy release runner (0.1.9, release run
+            # 46034597007, attempt 3: 5 connections). Waiting for each in turn
+            # would take 5 s.
+            script = _Script([_Dead(1.0), _Dead(4.0), _Stream(size, 4096 * KIB)])
             started = time.monotonic()
 
             with patch("urllib.request.OpenerDirector.open", script.open):
@@ -465,11 +466,12 @@ class GeoDownloadPolicyTests(unittest.TestCase):
             # The second connection started while the first was still silent.
             self.assertLess(script.opened[1][2] - script.opened[0][2], 0.6)
             # Waiting for the dead proxies in turn reaches the third connection
-            # only at 3.0 s.  The race ends about 1.2 s in (the first dead proxy
+            # only at 5.0 s.  The race ends about 1.2 s in (the first dead proxy
             # fails at 1.0 s), plus up to 0.5 s for the silent second to settle:
-            # about 1.7 s here, 2.406 s on the busy release runner (0.1.10,
-            # release run 46154912930, attempt 1), where 2.4 s was the limit.
-            self.assertLess(time.monotonic() - started, 2.9)
+            # about 1.7 s here, but 2.406 s and 2.937 s on the busy release
+            # runner (0.1.10 and 0.1.11), against limits of 2.4 s and 2.9 s
+            # while the second dead proxy failed at 2.0 s.
+            self.assertLess(time.monotonic() - started, 4.5)
 
     def test_connections_that_never_answer_end_the_asset(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

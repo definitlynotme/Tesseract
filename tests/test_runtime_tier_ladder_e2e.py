@@ -18,6 +18,7 @@ import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -893,6 +894,22 @@ def test_committed_group_rung_watch_replaces_the_rung_one_leaf_watch(
     core = harness.controller
     tail = ("TIER2-AUTO", "PROXY-FALLBACK", "FINAL-EXIT", "GENERAL")
     core.connections_list = [drv._connection("c1", leaf, tail)]
+    # Rung ① reads the route right after L failed.  If the successor's own
+    # probe lands first, it is dead too, the group falls back to L and the
+    # read no longer shows L demoted (once on the busy release runner,
+    # 0.1.11).  Hold the successor's probe until that read is logged.
+    successor = next(name for name in modes if name != leaf)
+
+    def after_rung_one_read(name: str, _kwargs: Any) -> None:
+        if name != successor:
+            return
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not (
+            lines(harness, "demotion") or lines(harness, "demotion_not_visible")
+        ):
+            time.sleep(0.01)
+
+    core.on_delay.append(after_rung_one_read)
     run(harness, leaf, modes=modes)
     assert lines(harness, "demotion")
     commit = fields(lines(harness, "rung_commit")[0])

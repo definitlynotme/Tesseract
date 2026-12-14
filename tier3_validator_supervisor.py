@@ -146,8 +146,31 @@ def _process_sentinel(process: multiprocessing.Process) -> Any | None:
         return None
 
 
+def _loopback_udp_port_is_free(port: int) -> bool:
+    """Whether UDP 127.0.0.1:<port> can be bound now.
+
+    Mihomo's mixed port listens on TCP and UDP, and when the UDP bind fails
+    it closes the TCP side too ("Start Mixed(http+socks) server error: listen
+    udp ..."): the controller answers but the mixed port never does.  Windows
+    can refuse a UDP port that a TCP bind just handed out, when another
+    process holds it or it lies in an excluded port range (WinError 10013).
+    """
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.bind(("127.0.0.1", int(port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
 def _reserve_unique_loopback_port(excluded: set[int]) -> int:
-    """Choose a currently free port that is not leased to another generation."""
+    """Choose a currently free port that is not leased to another generation.
+
+    Free for UDP as well: the port may become a Mihomo mixed port or listener.
+    """
 
     for _attempt in range(128):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -157,7 +180,7 @@ def _reserve_unique_loopback_port(excluded: set[int]) -> int:
             port = int(sock.getsockname()[1])
         finally:
             sock.close()
-        if port > 0 and port not in excluded:
+        if port > 0 and port not in excluded and _loopback_udp_port_is_free(port):
             return port
     raise RuntimeError("unable to reserve a unique Tier3 helper port")
 

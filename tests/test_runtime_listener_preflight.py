@@ -251,13 +251,26 @@ def test_other_address_family_wildcard_is_not_occupancy_proof() -> None:
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows IP Helper API only")
 def test_windows_snapshot_reports_real_tcp_and_udp_bindings() -> None:
-    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    # Windows can refuse UDP on a port that TCP just handed out (another
+    # process holds it, or an excluded port range: WinError 10013 on the
+    # release runner), so look for a port both can bind.
+    tcp = udp = None
     try:
-        tcp.bind(("127.0.0.1", 0))
-        port = int(tcp.getsockname()[1])
+        for _attempt in range(32):
+            tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            tcp.bind(("127.0.0.1", 0))
+            port = int(tcp.getsockname()[1])
+            try:
+                udp.bind(("127.0.0.1", port))
+            except OSError:
+                tcp.close()
+                udp.close()
+                tcp = udp = None
+                continue
+            break
+        assert tcp is not None and udp is not None, "no loopback port free for TCP and UDP"
         tcp.listen(1)
-        udp.bind(("127.0.0.1", port))
 
         snapshot = windows_bound_listener_snapshot()
 
@@ -265,5 +278,6 @@ def test_windows_snapshot_reports_real_tcp_and_udp_bindings() -> None:
         assert RuntimeBoundEndpoint("tcp", socket.AF_INET, "127.0.0.1", port) in snapshot
         assert RuntimeBoundEndpoint("udp", socket.AF_INET, "127.0.0.1", port) in snapshot
     finally:
-        tcp.close()
-        udp.close()
+        for sock in (tcp, udp):
+            if sock is not None:
+                sock.close()

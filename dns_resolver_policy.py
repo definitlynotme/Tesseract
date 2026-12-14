@@ -17,6 +17,11 @@ Design rules (verified against Mihomo 1.19.27):
   running Core reported resolution failures after the rung was applied).
 * Cold start is ordinary expansion with an empty pool: the same rung block
   serves the no-capture bootstrap Core and the formal Core.
+* The rung answers what the link must answer (DIRECT dials, node host names,
+  intranet and local names, the control query).  Names the Core resolves for
+  a flow it sends through the proxy chain go to public resolvers dialled
+  through FINAL-EXIT instead (``route_proxied_names_through_exit``; verified
+  against Mihomo 1.19.34).
 """
 
 from __future__ import annotations
@@ -160,6 +165,21 @@ LINK_RESOLVER_CONTROL_ANSWERS: frozenset[str] = frozenset(
     {"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"}
 )
 
+# Mihomo resolves some destinations itself before a proxy outbound sees them:
+# a UDP flow (``Base.ResolveUDP``), a rule condition without ``no-resolve``
+# and an L3 outbound all ask the main ``nameserver`` list, and the fake-IP
+# listener forwards every query it does not synthesise (filtered names, TXT,
+# MX, SRV...) to it as well.  A TCP flow is not affected: the proxy receives
+# its host name.  The rendered ``nameserver`` list is therefore three
+# unrelated operators with a global anycast service, dialled through
+# FINAL-EXIT: the exit connects (so IPv4 literals serve any local link) and
+# the answer suits the exit's location.  FINAL-EXIT on REJECT fails these
+# lookups closed.
+EXIT_RESOLVER_GROUP = "FINAL-EXIT"
+EXIT_RESOLVER_PROVIDER_IDS: tuple[str, ...] = ("cloudflare", "google", "quad9")
+# The OS connectivity checks of DEFAULT_FAKE_IP_FILTER ask about the link.
+CONNECTIVITY_CHECK_POLICY_KEYS: tuple[str, ...] = ("+.msftconnecttest.com", "+.msftncsi.com")
+
 
 def _bracket_if_ipv6(address: str) -> str:
     return f"[{address}]" if ":" in address else address
@@ -232,6 +252,24 @@ def full_encrypted_pool(
             include_ipv4=include_ipv4, include_ipv6=include_ipv6, transports=(TRANSPORT_DOH,),
         )
     )
+
+
+def exit_resolver_urls() -> tuple[str, ...]:
+    """DoH endpoints the Core dials through FINAL-EXIT (see EXIT_RESOLVER_GROUP)."""
+
+    providers = {provider.provider_id: provider for provider in RESOLVER_CATALOG}
+    return tuple(
+        encrypted_endpoint_url(providers[provider_id].ipv4[0], TRANSPORT_DOH, providers[provider_id].doh_path)
+        + f"#{EXIT_RESOLVER_GROUP}"
+        for provider_id in EXIT_RESOLVER_PROVIDER_IDS
+    )
+
+
+def resolves_through_exit(entry: Any) -> bool:
+    """Whether a Mihomo nameserver entry is dialled through FINAL-EXIT."""
+
+    _address, separator, fragment = str(entry or "").partition("#")
+    return bool(separator) and EXIT_RESOLVER_GROUP in fragment.split("&")
 
 
 # ------------------------------------------------------------ mode policy
@@ -389,6 +427,11 @@ def helper_dns_block(*, ipv6: bool = False) -> dict[str, Any]:
             key: list(active.get(key) or [])
             for key in ("nameserver", "default-nameserver", "proxy-server-nameserver")
         }
+        # A helper Core has no FINAL-EXIT (Mihomo would take the name for a
+        # network interface), so it resolves on the rung's link side.
+        lists["nameserver"] = [
+            entry for entry in lists["nameserver"] if not resolves_through_exit(entry)
+        ] or list(active.get("direct-nameserver") or [])
         if not all(lists.values()):
             lists = None
     if lists is None:
@@ -743,6 +786,40 @@ def _fake_ip_keys(
     block["fake-ip-filter"] = entries
 
 
+def route_proxied_names_through_exit(block: Mapping[str, Any]) -> dict[str, Any]:
+    """Send the Core's own lookups for proxied flows out through the exit.
+
+    The block's ``nameserver`` list (the link side of the rung) moves to
+    ``direct-nameserver`` and keeps every lookup the link must answer: DIRECT
+    dials (``direct-nameserver-follow-policy`` keeps the intranet suffixes on
+    the link resolvers), node host names (``proxy-server-nameserver``), the
+    local suffixes, the OS connectivity checks and the control names the
+    runtime queries to judge the rung.  ``nameserver`` becomes
+    :func:`exit_resolver_urls`.  Idempotent; a block without a link side is
+    returned unchanged.
+    """
+
+    result = copy.deepcopy(dict(block))
+    link_side = [
+        entry for entry in _string_list(result.get("nameserver")) if not resolves_through_exit(entry)
+    ] or [
+        entry for entry in _string_list(result.get("direct-nameserver")) if not resolves_through_exit(entry)
+    ]
+    if not link_side:
+        return result
+    result["nameserver"] = list(exit_resolver_urls())
+    if not _string_list(result.get("proxy-server-nameserver")):
+        result["proxy-server-nameserver"] = list(link_side)
+    result["direct-nameserver"] = list(link_side)
+    result["direct-nameserver-follow-policy"] = True
+    existing = result.get("nameserver-policy")
+    policy: dict[str, Any] = dict(existing) if isinstance(existing, Mapping) else {}
+    for key in (*LINK_RESOLVER_CONTROL_NAMES, *CONNECTIVITY_CHECK_POLICY_KEYS, *LOCAL_SUFFIX_POLICY_KEYS):
+        policy.setdefault(key, list(link_side))
+    result["nameserver-policy"] = policy
+    return result
+
+
 def render_dns_block(
     formal_dns: Mapping[str, Any] | None,
     decision: RungDecision,
@@ -805,7 +882,7 @@ def render_dns_block(
     if link_addresses:
         policy_keys = suffix_policy_keys(qualification.dns_suffixes)
         block["nameserver-policy"] = {key: list(link_addresses) for key in policy_keys}
-    return block
+    return route_proxied_names_through_exit(block)
 
 
 def rendered_dns_uses_hostnames(block: Mapping[str, Any]) -> bool:
@@ -896,6 +973,7 @@ __all__ = [
     "CANDIDATE_QUALIFIED",
     "CANDIDATE_TIMEOUT",
     "CANDIDATE_TLS_FAILED",
+    "CONNECTIVITY_CHECK_POLICY_KEYS",
     "DEFAULT_FAKE_IP_FILTER",
     "DNS_MODES",
     "DNS_MODE_AUTO",
@@ -903,6 +981,8 @@ __all__ = [
     "DNS_MODE_ENCRYPTED_ONLY",
     "DNS_MODE_SYSTEM",
     "DnsResolverPlan",
+    "EXIT_RESOLVER_GROUP",
+    "EXIT_RESOLVER_PROVIDER_IDS",
     "EncryptedCandidate",
     "EncryptedCandidateResult",
     "LEGACY_PROXY_SERVER_NAMESERVERS",
@@ -938,6 +1018,7 @@ __all__ = [
     "dns_lists_are_legacy_defaults",
     "encrypted_candidates",
     "encrypted_endpoint_url",
+    "exit_resolver_urls",
     "formal_dns_is_shipped_default",
     "full_encrypted_pool",
     "helper_dns_block",
@@ -947,6 +1028,8 @@ __all__ = [
     "publish_active_dns_block",
     "render_dns_block",
     "rendered_dns_uses_hostnames",
+    "resolves_through_exit",
+    "route_proxied_names_through_exit",
     "select_encrypted_endpoints",
     "static_dns_lists",
     "suffix_policy_keys",

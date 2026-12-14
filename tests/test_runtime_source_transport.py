@@ -267,8 +267,12 @@ class RuntimeSourceTransportTests(unittest.TestCase):
 
         formal_payload = yaml.safe_load(formal)
         capture_disabled = yaml.safe_load(build_capture_disabled_clash_config(formal))
+        ordinary = yaml.safe_load(
+            build_full_clash_config({"tier1": [], "tier2": [], "tier3": [], "exit": []})
+        )
 
-        self.assertNotIn("direct-nameserver", formal_payload["dns"])
+        # Source listeners add no DNS override of their own.
+        self.assertEqual(formal_payload["dns"], ordinary["dns"])
         self.assertEqual(capture_disabled["dns"], formal_payload["dns"])
         self.assertEqual(capture_disabled["listeners"], formal_payload["listeners"])
         self.assertEqual(formal_payload["rules"], capture_disabled["rules"])

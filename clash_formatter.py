@@ -36,6 +36,7 @@ from dns_resolver_policy import (
     DNS_MODE_AUTO,
     dns_config_list,
     normalize_dns_mode,
+    route_proxied_names_through_exit,
     static_dns_lists,
 )
 from runtime_source_transport import (
@@ -115,6 +116,12 @@ LOCAL_NETWORK_SYSTEM_RULES = (
     "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
     "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
 )
+
+# Mihomo skips a matched rule whose outbound cannot carry UDP (an HTTP
+# Gateway, a node without UDP) and sends the flow DIRECT when no later rule
+# matches it.  This rule after MATCH,GENERAL fails such UDP closed; no other
+# flow reaches it.
+UNCARRIED_UDP_SYSTEM_RULE = "NETWORK,UDP,REJECT"
 
 # TIER3-AUTO re-proves its free-node members against a real site at least this
 # often, so a member that stops completing real HTTPS leaves the route within
@@ -1687,6 +1694,10 @@ def _build_dns_block(dns_config: dict[str, Any] | None) -> dict[str, Any] | None
             for key, value in nameserver_policy.items()
             if str(key or "").strip()
         }
+    if static_lists is not None:
+        # The static lists stand in for the runtime rung until one is
+        # qualified; they keep proxied names off the link the same way.
+        block = route_proxied_names_through_exit(block)
     return block
 
 
@@ -2004,6 +2015,7 @@ def build_full_clash_config(
             *LOCAL_NETWORK_SYSTEM_RULES,
             *build_custom_routing_rules(routing_config),
             "MATCH,GENERAL",
+            UNCARRIED_UDP_SYSTEM_RULE,
         ],
     }
     rule_providers = build_rule_providers(routing_config)

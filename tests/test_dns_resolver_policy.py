@@ -50,6 +50,17 @@ FORMAL_DNS = {
 
 CANDIDATES = {candidate.url: candidate for candidate in encrypted_candidates()}
 
+EXIT_URLS = [
+    "https://1.1.1.1/dns-query#FINAL-EXIT",
+    "https://8.8.8.8/dns-query#FINAL-EXIT",
+    "https://9.9.9.9/dns-query#FINAL-EXIT",
+]
+# Names the link side keeps when no link resolver answered.
+PINNED_KEYS = {
+    "one.one.one.one", "dns.google", "+.msftconnecttest.com", "+.msftncsi.com",
+    "+.lan", "+.local", "+.home.arpa",
+}
+
 
 def candidate(url: str, verdict: str, latency_ms: int | None = None) -> EncryptedCandidateResult:
     return EncryptedCandidateResult(CANDIDATES[url], verdict, latency_ms)
@@ -123,6 +134,8 @@ def test_encrypted_rung_renders_exact_block_with_link_policy():
     decision = choose_rung(result, ladder=BOOTSTRAP_LADDER_AUTO)
     assert (decision.rung, decision.reason) == (RUNG_ENCRYPTED, policy.REASON_ENCRYPTED_QUALIFIED)
     block = render_dns_block(FORMAL_DNS, decision, result)
+    rung = ["tls://9.9.9.9", "https://1.1.1.1/dns-query"]
+    links = ["222.198.178.68", "222.198.178.168"]
     assert block == {
         "enable": True,
         "listen": "127.0.0.1:1053",
@@ -130,23 +143,29 @@ def test_encrypted_rung_renders_exact_block_with_link_policy():
         "enhanced-mode": "fake-ip",
         "respect-rules": False,
         "default-nameserver": ["system"],
-        "nameserver": ["tls://9.9.9.9", "https://1.1.1.1/dns-query"],
-        "proxy-server-nameserver": ["tls://9.9.9.9", "https://1.1.1.1/dns-query"],
+        # What the Core resolves for a proxied flow leaves through the exit.
+        "nameserver": EXIT_URLS,
+        "proxy-server-nameserver": rung,
         # DIRECT-routed public names keep the encrypted resolver: a link
         # resolver that answers the control names may still sinkhole others.
+        "direct-nameserver": rung,
+        "direct-nameserver-follow-policy": True,
         "fake-ip-range": "198.18.0.1/16",
         # Intranet suffixes never receive a fake IP.
         "fake-ip-filter": ["*.lan", "*.local", "+.campus.example.edu"],
         "nameserver-policy": {
-            "+.campus.example.edu": ["222.198.178.68", "222.198.178.168"],
-            "+.lan": ["222.198.178.68", "222.198.178.168"],
-            "+.local": ["222.198.178.68", "222.198.178.168"],
-            "+.home.arpa": ["222.198.178.68", "222.198.178.168"],
+            "+.campus.example.edu": links,
+            "+.lan": links,
+            "+.local": links,
+            "+.home.arpa": links,
+            # The control query judges the rung; the OS checks ask about the link.
+            "one.one.one.one": rung,
+            "dns.google": rung,
+            "+.msftconnecttest.com": rung,
+            "+.msftncsi.com": rung,
         },
     }
     assert not rendered_dns_uses_hostnames(block)
-    assert "direct-nameserver" not in block
-    assert "direct-nameserver-follow-policy" not in block
     assert display_summary(decision.rung, result) == "encrypted (Quad9, Cloudflare)"
 
 
@@ -161,7 +180,7 @@ def test_respect_rules_is_user_policy_and_direct_nameserver_needs_public_link_an
     assert block["respect-rules"] is True
     # An internal-only resolver still gets the suffix policy but never becomes
     # the resolver for every DIRECT-routed public name.
-    assert "direct-nameserver" not in block
+    assert block["direct-nameserver"] == ["tls://9.9.9.9"]
     assert block["nameserver-policy"]["+.corp.example"] == ["10.0.0.53"]
     assert "+.corp.example" in block["fake-ip-filter"]
     without_formal_filter = render_dns_block(
@@ -216,25 +235,98 @@ def test_helper_dns_block_follows_the_published_rung_or_neutral_defaults():
         policy.publish_active_dns_block(None)
 
 
+def test_exit_resolvers_are_ip_literal_doh_dialled_through_final_exit():
+    assert list(policy.exit_resolver_urls()) == EXIT_URLS
+    assert all(policy.resolves_through_exit(url) for url in EXIT_URLS)
+    assert policy.resolves_through_exit("https://1.1.1.1/dns-query#FINAL-EXIT&h3=true")
+    for entry in ("https://1.1.1.1/dns-query", "https://1.1.1.1/dns-query#PROXY", "system", ""):
+        assert not policy.resolves_through_exit(entry)
+    assert not rendered_dns_uses_hostnames({"nameserver": EXIT_URLS})
+    assert set(policy.EXIT_RESOLVER_PROVIDER_IDS) <= {provider.provider_id for provider in RESOLVER_CATALOG}
+
+
+def test_every_rung_but_custom_resolves_proxied_names_through_the_exit():
+    """12-14: a proxied UDP flow's name went to the link-side rung (Base.ResolveUDP)."""
+
+    result = qualification(
+        candidates=(candidate("tls://9.9.9.9", CANDIDATE_QUALIFIED, 30),),
+        link_resolvers=(link("222.198.178.68", LINK_ANSWERS_PUBLIC, 5),),
+    )
+    for ladder in (BOOTSTRAP_LADDER_AUTO, policy.BOOTSTRAP_LADDER_SYSTEM):
+        for position in range(len(ladder)):
+            decision = choose_rung(result, ladder=ladder, position=position)
+            block = render_dns_block(FORMAL_DNS, decision, result)
+            assert block["nameserver"] == EXIT_URLS, decision
+            link_side = block["direct-nameserver"]
+            assert link_side and block["proxy-server-nameserver"] == link_side, decision
+            assert block["direct-nameserver-follow-policy"] is True
+            for key in ("one.one.one.one", "dns.google", "+.msftconnecttest.com", "+.msftncsi.com"):
+                assert block["nameserver-policy"][key] == link_side, (decision, key)
+            for key in ("+.lan", "+.local", "+.home.arpa"):
+                assert block["nameserver-policy"][key] == ["222.198.178.68"], (decision, key)
+            # Only the main list names the exit.
+            others = [
+                *block["proxy-server-nameserver"], *link_side,
+                *(entry for entries in block["nameserver-policy"].values() for entry in entries),
+            ]
+            assert not any(policy.resolves_through_exit(entry) for entry in others), decision
+
+
+def test_routing_through_the_exit_is_idempotent_and_keeps_existing_policy():
+    block = {
+        "enable": True,
+        "nameserver": ["tls://9.9.9.9"],
+        "proxy-server-nameserver": ["tls://9.9.9.9"],
+        "nameserver-policy": {"one.one.one.one": ["10.0.0.53"]},
+    }
+    once = policy.route_proxied_names_through_exit(block)
+    assert policy.route_proxied_names_through_exit(once) == once
+    assert block["nameserver"] == ["tls://9.9.9.9"]  # the input is not mutated
+    assert once["nameserver-policy"]["one.one.one.one"] == ["10.0.0.53"]
+    assert once["nameserver-policy"]["dns.google"] == ["tls://9.9.9.9"]
+    no_link_side = {"enable": True, "nameserver": []}
+    assert policy.route_proxied_names_through_exit(no_link_side) == no_link_side
+
+
+def test_helper_cores_never_receive_exit_routed_resolvers():
+    """A helper Core has no FINAL-EXIT: Mihomo would take the name for an interface."""
+
+    result = qualification(candidates=(candidate("tls://9.9.9.9", CANDIDATE_QUALIFIED, 30),))
+    block = render_dns_block(FORMAL_DNS, choose_rung(result, ladder=BOOTSTRAP_LADDER_AUTO), result)
+    policy.publish_active_dns_block(block)
+    try:
+        helper = policy.helper_dns_block()
+        assert helper["nameserver"] == ["tls://9.9.9.9"]
+        assert helper["proxy-server-nameserver"] == ["tls://9.9.9.9"]
+        assert "FINAL-EXIT" not in str(helper)
+    finally:
+        policy.publish_active_dns_block(None)
+
+
 def test_inconclusive_qualification_renders_full_pool_over_one_family():
     result = qualification(inconclusive=True)
     decision = choose_rung(result, ladder=BOOTSTRAP_LADDER_AUTO)
     assert (decision.rung, decision.reason) == (RUNG_ENCRYPTED, policy.REASON_INCONCLUSIVE_DEFAULT_ENCRYPTED)
     block = render_dns_block(FORMAL_DNS, decision, result)
-    assert block["nameserver"] == [
+    assert block["direct-nameserver"] == [
         "https://223.5.5.5/dns-query",
         "https://1.1.1.1/dns-query",
         "https://1.12.12.12/dns-query",
         "https://8.8.8.8/dns-query",
         "https://9.9.9.9/dns-query",
     ]
-    assert block["proxy-server-nameserver"] == block["nameserver"]
-    assert "nameserver-policy" not in block
+    assert block["proxy-server-nameserver"] == block["direct-nameserver"]
+    assert block["nameserver"] == EXIT_URLS
+    # No link resolver answered: only the rung's own pins, no intranet policy.
+    assert set(block["nameserver-policy"]) == PINNED_KEYS
+    assert all(value == block["direct-nameserver"] for value in block["nameserver-policy"].values())
 
     ipv6_only = qualification(inconclusive=True, ipv4_available=False, ipv6_available=True, ipv6_only=True)
     block6 = render_dns_block(FORMAL_DNS, choose_rung(ipv6_only, ladder=BOOTSTRAP_LADDER_AUTO), ipv6_only)
     assert block6["ipv6"] is True
-    assert all(url.startswith("https://[") for url in block6["nameserver"])
+    assert all(url.startswith("https://[") for url in block6["direct-nameserver"])
+    # The exit dials the exit resolvers, so IPv4 literals serve an IPv6-only link.
+    assert block6["nameserver"] == EXIT_URLS
     assert not rendered_dns_uses_hostnames(block6)
 
 
@@ -253,7 +345,8 @@ def test_system_rung_lists_answering_link_resolvers_fastest_first():
         RUNG_SYSTEM, policy.REASON_ENCRYPTED_UNREACHABLE, 1,
     )
     block = render_dns_block(FORMAL_DNS, decision, result)
-    assert block["nameserver"] == ["222.198.178.68", "10.0.0.53"]
+    assert block["nameserver"] == EXIT_URLS
+    assert block["direct-nameserver"] == ["222.198.178.68", "10.0.0.53"]
     assert block["proxy-server-nameserver"] == ["222.198.178.68", "10.0.0.53"]
     assert block["default-nameserver"] == ["system"]
     assert block["nameserver-policy"]["+.corp.example"] == ["222.198.178.68", "10.0.0.53"]
@@ -269,8 +362,9 @@ def test_outer_fake_ip_tunnel_uses_bare_system_client():
     decision = choose_rung(result, ladder=BOOTSTRAP_LADDER_AUTO)
     assert (decision.rung, decision.reason) == (RUNG_SYSTEM, policy.REASON_OUTER_FAKE_IP)
     block = render_dns_block(FORMAL_DNS, decision, result)
-    assert block["nameserver"] == ["system"]
-    assert "nameserver-policy" not in block
+    assert block["direct-nameserver"] == ["system"]
+    assert block["nameserver"] == EXIT_URLS
+    assert block["nameserver-policy"] == {key: ["system"] for key in PINNED_KEYS}
 
 
 def test_intranet_only_link_skips_system_and_terminates_with_policy():
@@ -283,9 +377,12 @@ def test_intranet_only_link_skips_system_and_terminates_with_policy():
     assert (decision.rung, decision.reason) == (RUNG_INTRANET_ONLY, policy.REASON_LINK_INTERNAL_ONLY)
     assert decision.remaining == 0
     block = render_dns_block(FORMAL_DNS, decision, result)
-    assert block["nameserver"] == ["rcode://name_error"]
+    # The link resolves no public name; a proxied one still resolves at the exit.
+    assert block["direct-nameserver"] == ["rcode://name_error"]
     assert block["proxy-server-nameserver"] == ["rcode://name_error"]
+    assert block["nameserver"] == EXIT_URLS
     assert block["nameserver-policy"]["+.corp.example"] == ["10.0.0.53"]
+    assert block["nameserver-policy"]["one.one.one.one"] == ["rcode://name_error"]
     assert not rendered_dns_uses_hostnames(block)
 
 
@@ -299,7 +396,8 @@ def test_captive_portal_answers_are_not_public_but_do_move_past_encrypted():
     assert decision.rung == RUNG_SYSTEM
     block = render_dns_block(FORMAL_DNS, decision, result)
     # A lying resolver is not listed as an explicit upstream.
-    assert block["nameserver"] == ["system"]
+    assert block["direct-nameserver"] == ["system"]
+    assert "192.168.1.1" not in str(block)
 
 
 def test_silent_link_and_failed_encrypted_is_not_evidence_to_degrade():
@@ -399,7 +497,7 @@ def test_a_latency_reorder_of_the_same_resolvers_is_an_equivalent_block():
     first = _hotspot_block(alidns_ms=20, dnspod_ms=90, v4_ms=5, v6_ms=40)
     second = _hotspot_block(alidns_ms=90, dnspod_ms=20, v4_ms=40, v6_ms=5)
     assert first != second  # the renderer orders by latency
-    assert first["nameserver"] == list(reversed(second["nameserver"]))
+    assert first["direct-nameserver"] == list(reversed(second["direct-nameserver"]))
     assert policy.dns_blocks_equivalent(first, second) is True
 
 

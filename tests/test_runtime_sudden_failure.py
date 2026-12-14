@@ -159,11 +159,28 @@ def test_mixed_fixture_reserves_both_transports_until_launch():
                 probe.bind(('127.0.0.1', port))
 
 
+def _udp_occupied_tcp_free_port(stack):
+    # Windows can refuse TCP on the ephemeral port UDP was handed (an excluded
+    # range, or another socket's exclusive use: WinError 10013, 12-14 full
+    # run), so the precondition is checked rather than assumed.
+    for _ in range(50):
+        occupied = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        occupied.bind(('127.0.0.1', 0))
+        port = occupied.getsockname()[1]
+        try:
+            with socket.socket() as tcp:
+                tcp.bind(('127.0.0.1', port))
+        except OSError:
+            occupied.close()
+            continue
+        stack.enter_context(occupied)
+        return port
+    pytest.skip('no ephemeral UDP port with a free TCP side')
+
+
 def test_mixed_fixture_does_not_accept_tcp_free_but_udp_occupied(monkeypatch):
     with ExitStack() as stack:
-        occupied = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-        occupied.bind(('127.0.0.1', 0))
-        occupied_port = occupied.getsockname()[1]
+        occupied_port = _udp_occupied_tcp_free_port(stack)
         random = secrets.randbelow
         draws = iter((occupied_port - 20000,))
         monkeypatch.setattr(secrets, 'randbelow', lambda limit: next(draws, random(limit)))

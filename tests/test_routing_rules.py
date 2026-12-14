@@ -10,7 +10,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from clash_formatter import build_custom_routing_rules, build_full_clash_config, build_rule_providers
+from clash_formatter import (
+    UNCARRIED_UDP_SYSTEM_RULE,
+    build_custom_routing_rules,
+    build_full_clash_config,
+    build_rule_providers,
+)
 from routing_rules import (
     RuleError,
     compile_rule,
@@ -345,8 +350,8 @@ def test_user_rules_sit_between_tesseracts_rules_and_never_change_them() -> None
     with_rows = _rules(build_full_clash_config({}, routing_config={"rules": {"list": rows}}))
     without = _rules(build_full_clash_config({}, routing_config={"rules": {"list": []}}))
     user = compile_rule_list(rows)
-    assert without[-1] == "MATCH,GENERAL" and with_rows[-1] == "MATCH,GENERAL"
-    start = len(without) - 1
+    assert without[-2:] == ["MATCH,GENERAL", UNCARRIED_UDP_SYSTEM_RULE] and with_rows[-2:] == without[-2:]
+    start = len(without) - 2
     assert with_rows[start:start + len(user)] == user
     # strip the user's rules: what is left is exactly the configuration without them
     assert with_rows[:start] + with_rows[start + len(user):] == without

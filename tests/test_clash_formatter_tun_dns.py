@@ -6,7 +6,7 @@ import unittest
 import yaml
 
 from clash_formatter import build_full_clash_config
-from dns_resolver_policy import rendered_dns_uses_hostnames
+from dns_resolver_policy import exit_resolver_urls, rendered_dns_uses_hostnames
 from models import Node
 from parser import parse_node_uri
 
@@ -64,8 +64,10 @@ class TunAndDnsEmissionTests(unittest.TestCase):
         # The static default is a region-neutral pool of IP-literal encrypted
         # resolvers, so no plaintext bootstrap lookup is ever needed.
         self.assertEqual(parsed["dns"]["default-nameserver"], ["system"])
-        self.assertEqual(len(parsed["dns"]["nameserver"]), 5)
-        self.assertEqual(parsed["dns"]["proxy-server-nameserver"], parsed["dns"]["nameserver"])
+        self.assertEqual(len(parsed["dns"]["proxy-server-nameserver"]), 5)
+        self.assertEqual(parsed["dns"]["direct-nameserver"], parsed["dns"]["proxy-server-nameserver"])
+        # Until a rung is qualified the static lists keep proxied names off the link too.
+        self.assertEqual(parsed["dns"]["nameserver"], list(exit_resolver_urls()))
         self.assertFalse(rendered_dns_uses_hostnames(parsed["dns"]))
         self.assertNotIn("223.5.5.5", parsed["dns"]["default-nameserver"])
 
@@ -83,7 +85,7 @@ class TunAndDnsEmissionTests(unittest.TestCase):
         self.assertFalse(groups["TIER3-AUTO"]["lazy"])
         self.assertFalse(groups["PROXY-FALLBACK"]["lazy"])
         self.assertEqual(parsed["proxies"][0]["server"], "tier3.example.com")
-        self.assertEqual(parsed["dns"]["proxy-server-nameserver"], parsed["dns"]["nameserver"])
+        self.assertEqual(parsed["dns"]["proxy-server-nameserver"], parsed["dns"]["direct-nameserver"])
         self.assertTrue(all(url.startswith("https://") for url in parsed["dns"]["proxy-server-nameserver"]))
         self.assertFalse(rendered_dns_uses_hostnames(parsed["dns"]))
 
@@ -139,9 +141,9 @@ class TunAndDnsEmissionTests(unittest.TestCase):
             )
         )
         self.assertEqual(parsed["dns"]["default-nameserver"], ["system"])
-        self.assertNotIn("https://doh.pub/dns-query", parsed["dns"]["nameserver"])
+        self.assertNotIn("https://doh.pub/dns-query", parsed["dns"]["direct-nameserver"])
         self.assertEqual(
-            parsed["dns"]["proxy-server-nameserver"], parsed["dns"]["nameserver"],
+            parsed["dns"]["proxy-server-nameserver"], parsed["dns"]["direct-nameserver"],
         )
 
     def test_system_proxy_mode_still_honors_explicit_dns(self) -> None:

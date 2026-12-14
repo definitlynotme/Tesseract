@@ -167,7 +167,7 @@ class MihomoGeneratedConfigTests(unittest.TestCase):
             bare = qualification(candidates=(), link_resolvers=(), outer_fake_ip=True)
             decision = choose_rung(bare, ladder=BOOTSTRAP_LADDER_AUTO, position=1)
             block = render_dns_block(formal["dns"], decision, bare)
-            self.assertEqual(block["nameserver"], ["system"])
+            self.assertEqual(block["direct-nameserver"], ["system"])
             self._assert_mihomo_accepts(dump_clash_yaml(apply_dns_block_to_payload(formal, block)))
 
         with self.subTest(rung="intranet_only_internal_link"):

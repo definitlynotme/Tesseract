@@ -652,6 +652,26 @@ def _build_ephemeral_mihomo_config(
     }
 
 
+def _loopback_udp_port_is_free(port: int) -> bool:
+    """Whether UDP 127.0.0.1:<port> can be bound now.
+
+    Mihomo's mixed port listens on TCP and UDP, and when the UDP bind fails
+    it closes the TCP side too ("Start Mixed(http+socks) server error: listen
+    udp ..."): the controller answers but the mixed port never does.  Windows
+    can refuse a UDP port that a TCP bind just handed out, when another
+    process holds it or it lies in an excluded port range (WinError 10013).
+    """
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.bind(("127.0.0.1", int(port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
 def _reserve_ephemeral_ports(
     excluded_ports: Iterable[int] = (),
 ) -> tuple[socket.socket, socket.socket, int, int]:
@@ -670,7 +690,8 @@ def _reserve_ephemeral_ports(
                 reservation.bind(("127.0.0.1", 0))
                 reservation.listen(1)
                 candidate = int(reservation.getsockname()[1])
-                if candidate in excluded:
+                # The mixed port listens on UDP as well.
+                if candidate in excluded or not _loopback_udp_port_is_free(candidate):
                     reservation.close()
                     continue
                 excluded.add(candidate)

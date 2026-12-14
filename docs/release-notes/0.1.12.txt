@@ -1,0 +1,49 @@
+[zh_CN]
+修复：TUN 和混合模式下，经代理的 UDP 流量的域名在本地网络一侧解析
+
+- 应用经代理发送 UDP 流量时（例如浏览器的 HTTP/3、部分游戏和语音应用），代理核心要先把目标域名解析成 IP 地址。以前这一步用的是本地网络一侧的 DNS 解析器（「DNS 解析」选用的加密解析器或系统解析器），这些解析器（使用系统解析器时还有本地网络）因此能看到这些域名。代理核心替应用转发的其他 DNS 查询（例如 TXT、SRV 记录）也是如此。
+- 现在，这些解析都经当前出口发出，使用 Cloudflare、Google、Quad9 的加密 DNS（DoH）。本地网络一侧的解析器只负责直连流量、代理节点地址、局域网和内网域名，以及 Windows 网络连通性检测用到的域名。TCP 流量和以前一样：域名交给代理，在出口一侧解析。
+- 「DNS 解析」选择「自定义」时，仍按你填写的解析器原样使用。
+
+修复：TUN 和混合模式下，出口无法传送 UDP 时，UDP 流量绕过代理直连
+
+- 当前出口无法传送 UDP 时（例如 HTTP 类型的网关），以前代理核心会让这些 UDP 流量直接从本地网络发出，绕过代理，并在本地网络一侧解析它们的域名。
+- 现在这类 UDP 流量会被拦截。浏览器会自动改用 TCP，网页照常打开。确实需要让某类 UDP 流量直连时，可以在「代理路由规则」中为它添加直连规则。
+
+改进：Bastion 节点验证和节点检测更稳定
+
+- 验证 Bastion 节点和检测节点时，Tesseract 会启动辅助代理核心，并为它们预留本机端口。以前只检查端口能否用于 TCP；Windows 拒绝该端口的 UDP 时（例如端口被其他程序占用，或位于 Windows 保留的端口范围），辅助代理核心无法工作，要等它被替换后才恢复。现在预留端口时同时检查 TCP 和 UDP。
+
+关于 DNS 泄露检测网站的提示
+
+- 检测网站看到的是最终替你解析域名的解析器。经代理访问网站时，域名在出口一侧解析，检测网站看到的是出口一侧（节点、网关服务商或经出口访问的公共 DNS）的解析器。它所在的国家或地区可能与出口 IP 不同，一些检测网站会因此提示「DNS 泄露」，但这些查询并没有从你的本地网络发出。
+
+关于更新
+
+- 已安装 0.1.4 到 0.1.11 的，可以直接在应用内更新到本版本。点「立即更新」后 Tesseract 会关闭，并打开更新窗口；在「用户帐户控制」中选择「是」即可。如果没有看到授权提示，点任务栏上闪烁的按钮。
+- 0.1.0 到 0.1.3 仍需在浏览器中打开 github.com/definitlynotme/Tesseract/releases/latest，下载 Tesseract-Setup-0.1.12-win-x64.exe 手动安装一次。
+
+[en_US]
+Fixed: in TUN and mixed mode, the names of proxied UDP traffic were resolved on the local network
+
+- When an app sends UDP traffic through the proxy (for example a browser's HTTP/3, some games and voice apps), the proxy core first resolves the destination name to an IP address. Before, this used the resolvers on the local network side (the encrypted or system resolvers chosen under "DNS resolution"), so those resolvers, and with the system resolvers also the local network, could see these names. The same held for other DNS queries the proxy core forwards for apps (for example TXT and SRV records).
+- Now these lookups leave through the current exit and use the encrypted DNS (DoH) of Cloudflare, Google and Quad9. The resolvers on the local network side only handle direct traffic, proxy node addresses, LAN and intranet names, and the names Windows uses for its network connectivity check. TCP traffic is unchanged: the proxy receives the name and resolves it at the exit.
+- With "DNS resolution" set to "Custom", the resolvers you entered are still used as written.
+
+Fixed: in TUN and mixed mode, UDP traffic bypassed the proxy when the exit could not carry UDP
+
+- When the current exit cannot carry UDP (for example an HTTP Gateway), the proxy core used to send this UDP traffic directly from the local network, bypassing the proxy, and resolved its names on the local network side.
+- Such UDP traffic is now blocked. Browsers switch to TCP on their own, and pages load as usual. If a kind of UDP traffic really should go direct, add a direct rule for it in "Proxy routing rules".
+
+Improved: Bastion validation and node checks are more reliable
+
+- To validate Bastion nodes and to check nodes, Tesseract starts helper proxy cores on local ports it reserves. Before, a port was only checked for TCP. When Windows refused the port for UDP (for example a port held by another program, or one inside a range Windows reserves), the helper core could not work until it was replaced. Ports are now checked for both TCP and UDP.
+
+About warnings from DNS leak test sites
+
+- A test site sees the resolver that finally resolves a name for you. For a site reached through the proxy, the name is resolved at the exit, so the test site sees a resolver on the exit side (the node's, the Gateway provider's, or a public DNS reached through the exit). It may be in a different country or region than the exit IP, and some test sites then warn of a "DNS leak", although these queries were not sent from your local network.
+
+About updating
+
+- If you have 0.1.4 to 0.1.11, you can update to this version from inside the app. After "Update now", Tesseract closes and the update window opens: choose Yes in User Account Control. If you see no prompt, click the flashing button on the taskbar.
+- 0.1.0 to 0.1.3 still need one install by hand: open github.com/definitlynotme/Tesseract/releases/latest in your browser and download Tesseract-Setup-0.1.12-win-x64.exe.

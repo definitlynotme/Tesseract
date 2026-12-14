@@ -64,7 +64,8 @@ def test_shipped_default_dns_is_classified_as_auto_not_user_policy():
     ))["dns"]
     # The static default is region-neutral and needs no plaintext bootstrap.
     assert rendered["default-nameserver"] == ["system"]
-    assert len(rendered["nameserver"]) == 5
+    assert len(rendered["direct-nameserver"]) == 5
+    assert all(entry.endswith("#FINAL-EXIT") for entry in rendered["nameserver"])
     assert not rendered_dns_uses_hostnames(rendered)
     assert normalize_dns_mode({}) == "auto"
     assert normalize_dns_mode({

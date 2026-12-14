@@ -8,6 +8,7 @@ import yaml
 from clash_formatter import (
     EXIT_QUALITY_SYSTEM_HOSTS,
     LOCAL_NETWORK_SYSTEM_RULES,
+    UNCARRIED_UDP_SYSTEM_RULE,
     build_bootstrap_clash_config,
     build_capture_disabled_clash_config,
     build_clash_provider_payload,
@@ -968,7 +969,7 @@ class ClashFormatterTests(unittest.TestCase):
         self.assertIn("GEOSITE,CN,GENERAL", parsed["rules"])
         self.assertIn("GEOIP,CN,REJECT,no-resolve", parsed["rules"])
         self.assertFalse(any("AI-FIXED-IP" in rule for rule in parsed["rules"]))
-        self.assertEqual(parsed["rules"][-1], "MATCH,GENERAL")
+        self.assertEqual(parsed["rules"][-2:], ["MATCH,GENERAL", UNCARRIED_UDP_SYSTEM_RULE])
 
     def test_example_config_has_no_hidden_direct_tail(self) -> None:
         config = yaml.safe_load(
@@ -987,7 +988,7 @@ class ClashFormatterTests(unittest.TestCase):
         # The shipped example carries a regional CN default, and it comes from
         # routing.rules.direct — the list Settings renders — not from a stage
         # behind it. No source host is forced DIRECT.
-        self.assertEqual(parsed["rules"][-1], "MATCH,GENERAL")
+        self.assertEqual(parsed["rules"][-2:], ["MATCH,GENERAL", UNCARRIED_UDP_SYSTEM_RULE])
         self.assertIn("GEOSITE,CN,DIRECT", parsed["rules"])
         self.assertIn("GEOIP,CN,DIRECT,no-resolve", parsed["rules"])
         for rule in parsed["rules"]:
@@ -1010,7 +1011,7 @@ class ClashFormatterTests(unittest.TestCase):
         )
         for rule in without["rules"]:
             self.assertNotIn(",CN,DIRECT", rule)
-        self.assertEqual(without["rules"][-1], "MATCH,GENERAL")
+        self.assertEqual(without["rules"][-2:], ["MATCH,GENERAL", UNCARRIED_UDP_SYSTEM_RULE])
 
     def test_bucketed_full_rules_use_bucket_target(self) -> None:
         parsed = yaml.safe_load(
@@ -1030,7 +1031,7 @@ class ClashFormatterTests(unittest.TestCase):
 
         self.assertNotIn("GEOSITE,CN,DIRECT", parsed["rules"])
         self.assertNotIn("GEOIP,CN,DIRECT,no-resolve", parsed["rules"])
-        self.assertEqual(parsed["rules"][-1], "MATCH,GENERAL")
+        self.assertEqual(parsed["rules"][-2:], ["MATCH,GENERAL", UNCARRIED_UDP_SYSTEM_RULE])
         for group in parsed["proxy-groups"]:
             self.assertNotIn("DIRECT", group["proxies"], group["name"])
             self.assertTrue(group["proxies"], group["name"])
