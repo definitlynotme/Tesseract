@@ -15,7 +15,8 @@ import traceback
 import types
 import unittest
 import weakref
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,7 @@ from runtime_source_transport import (
     RuntimeSourceRouteKind,
 )
 from subscription_preview_service import SubscriptionPreviewService
+from tier3_admission_commit_queue import Tier3AdmissionCommitQueue
 from tier_cache import Tier3ObservationFact, Tier3ObservationKind
 from tier3_defaults import (
     DEFAULT_TIER3_CACHE_REVIVAL_DAYS,
@@ -60,6 +62,7 @@ from tier3_refresh_controller import Tier3PipelineWorkSnapshot
 from tier3_sources import CollectionReport, SourceFetchResult
 from tier3_validation_domain import Tier3ValidationDomain, tier3_candidate_config_digest
 from tier3_validation_protocol import (
+    AdmissionCommitted,
     AdmissionIntent,
     Tier3TerminalKind,
     Tier3ValidationPurpose,
@@ -11621,6 +11624,579 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(callbacks[0][1]["commit_side_effect_deferred"], True)
             self.assertLess(callbacks[0][1]["pool_commit_elapsed_ms"], 500)
             self.assertEqual(callbacks[0][1]["runtime_reload_coalesced_count"], 1)
+
+    def test_floor_admission_tells_the_runtime_before_the_report_rewrite(self) -> None:
+        # The Core start is deferred until this notice, so neither the
+        # coalescing window nor the report rewrite may delay it.
+        cases = (
+            # durable, notify_now, cancelled, expected order
+            (True, True, False, ["callback", "snapshot"]),
+            (True, False, False, ["callback", "snapshot"]),
+            (False, False, False, ["snapshot", "callback"]),
+            (True, True, True, []),
+        )
+        for durable, notify_now, cancelled, expected in cases:
+            with (
+                self.subTest(durable=durable, notify_now=notify_now, cancelled=cancelled),
+                tempfile.TemporaryDirectory() as temp_dir,
+                ExitStack() as cleanup,
+            ):
+                manager = self._minimal_manager(Path(temp_dir), tier3_enabled=True)
+                cleanup.callback(manager.close, timeout_seconds=3.0)
+                node = Node(
+                    name="floor", protocol="ss", address="floor.example.invalid",
+                    port=8388, tier="tier3", status=NodeStatus.ALIVE,
+                )
+                manager.runtime_nodes["tier3"] = [node]
+                order: list[str] = []
+                manager._save_tier3_snapshot = (
+                    lambda *_args, **_kwargs: order.append("snapshot")
+                )
+                manager.on_tier3_pool_committed = (
+                    lambda *_args: order.append("callback")
+                )
+                cancel = threading.Event()
+                common = {
+                    "nodes": [node],
+                    "source_count": 1,
+                    "collected_at": "2026-12-26T00:00:00+00:00",
+                    "startup_mode": True,
+                    "alive_count": 1,
+                    "cancel_event": cancel,
+                }
+                # Claim the worker, so that both halves of one admission are
+                # queued before it runs, as in a real commit.
+                manager._tier3_commit_side_effect_worker_running = True
+                manager._queue_tier3_commit_side_effects(
+                    **common, changed=True, snapshot_persisted=durable,
+                )
+                self.assertFalse(manager._tier3_commit_side_effect_flush.is_set())
+                manager._queue_tier3_commit_side_effects(
+                    **common, changed=False, snapshot_persisted=True,
+                    refresh_report_snapshot=True, notify_now=notify_now,
+                )
+                self.assertEqual(
+                    manager._tier3_commit_side_effect_flush.is_set(), notify_now
+                )
+                if cancelled:
+                    cancel.set()
+                manager._tier3_commit_side_effect_worker()
+                self.assertEqual(order, expected)
+
+    def test_only_the_admission_that_reaches_the_floor_ends_the_window(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir, ExitStack() as cleanup:
+            manager = self._minimal_manager(
+                Path(temp_dir),
+                tier3_enabled=True,
+                tier3_overrides={
+                    "subscription_urls": ["https://floor.example/sub"],
+                    "bootstrap_enabled": True,
+                    "min_alive_nodes": 3,
+                    "max_pool_size": 25,
+                },
+            )
+            cleanup.callback(manager.close, timeout_seconds=3.0)
+            queued: list[tuple[int, bool]] = []
+            original = manager._queue_tier3_commit_side_effects
+
+            def record(*args, **kwargs):
+                if (kwargs.get("metadata") or {}).get("collection_report_refresh"):
+                    queued.append((kwargs["alive_count"], kwargs["notify_now"]))
+                return original(*args, **kwargs)
+
+            with patch.object(manager, "_queue_tier3_commit_side_effects", record):
+                self._refresh_with_passing_nodes(manager, 6)
+
+            self.assertGreaterEqual(len(queued), 4)
+            self.assertEqual([alive for alive, now in queued if now], [3])
+
+    def _admitted_node(
+        self, index: int, latency_ms: float = 50.0, origin: str = "bootstrap"
+    ) -> Node:
+        return Node(
+            name=f"admitted-{index}", protocol="ss",
+            address=f"admitted-{index}.example.invalid", port=8388,
+            tier="tier3", status=NodeStatus.ALIVE, latency_ms=latency_ms,
+            extra={"tier3_origin": origin},
+        )
+
+    def test_shared_admission_write_leaves_the_pool_separate_writes_would(self) -> None:
+        original_save = manager_module.save_snapshot
+
+        def admit(passing: list[Node], shared: bool) -> tuple[list[int], list[Any]]:
+            with tempfile.TemporaryDirectory() as temp_dir, ExitStack() as cleanup:
+                manager = self._minimal_manager(Path(temp_dir), tier3_enabled=True)
+                cleanup.callback(manager.close, timeout_seconds=3.0)
+                nodes = [node.clone() for node in passing]
+                writes: list[int] = []
+
+                def save(snapshot, path, **kwargs):
+                    if Path(path) == Path(manager.tier3_nodes_file):
+                        writes.append(len(snapshot.nodes))
+                    return original_save(snapshot, path, **kwargs)
+
+                def described(pool: list[Node]) -> list[tuple[str, Any, Any]]:
+                    return [
+                        (
+                            node.name, node.latency_ms,
+                            node.extra["tier3_admission_pool_revision"],
+                        )
+                        for node in pool
+                    ]
+
+                with patch.object(manager_module, "save_snapshot", save):
+                    stored = [
+                        admission
+                        for group in ([nodes] if shared else [[node] for node in nodes])
+                        for admission in manager._store_tier3_admissions(
+                            group, max_pool_size=3
+                        )
+                    ]
+                persisted = manager_module.load_snapshot(manager.tier3_nodes_file)
+                state = persisted.metadata["pool_state"]
+
+                def comparable(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                    # Only a published event has the overview counts.
+                    return [
+                        {
+                            key: value
+                            for key, value in event.items()
+                            if key != "recorded_at" and not key.startswith("overview_")
+                        }
+                        for event in events
+                    ]
+
+                return writes, [
+                    described(manager.runtime_nodes["tier3"]),
+                    described(persisted.nodes),
+                    manager.tier3_auto_pool_count_snapshot(),
+                    comparable(manager.tier3_pool_mutation_ledger),
+                    comparable(state["pool_mutation_ledger"]),
+                    [
+                        (
+                            described(admission.nodes), admission.before,
+                            admission.after, admission.identity_existed_before,
+                        )
+                        for admission in stored
+                    ],
+                    [
+                        state[key]
+                        for key in (
+                            "pool_revision",
+                            "source_stream_committed_alive_count",
+                            "source_stream_committed_total_count",
+                        )
+                    ],
+                ]
+
+        for case, passing, separate_sizes, pool, known in (
+            (
+                "collected nodes",
+                [
+                    self._admitted_node(0, 50),
+                    self._admitted_node(1, 90),
+                    self._admitted_node(2, 70),
+                    self._admitted_node(3, 60),  # Pushes node 1 out of the full pool.
+                    self._admitted_node(0, 40),  # Known already, now faster.
+                    self._admitted_node(4, 95),  # Too slow for the full pool.
+                ],
+                [1, 2, 3, 3, 3],
+                [("admitted-0", 40, 5), ("admitted-3", 60, 4), ("admitted-2", 70, 3)],
+                [False, False, False, False, True, False],
+            ),
+            (
+                # They share the pool, but take no pool revision and are not
+                # in the snapshot.
+                "with nodes from the user's own subscriptions",
+                [
+                    self._admitted_node(0, 50, "tier3a"),
+                    self._admitted_node(1, 60),
+                    self._admitted_node(2, 70, "tier3a"),
+                ],
+                [0, 1, 1],
+                [("admitted-0", 50, 1), ("admitted-2", 70, 2), ("admitted-1", 60, 1)],
+                [False, False, False],
+            ),
+        ):
+            with self.subTest(case):
+                separate_writes, separate = admit(passing, shared=False)
+                shared_writes, shared = admit(passing, shared=True)
+                self.assertEqual(separate_writes, separate_sizes)
+                self.assertEqual(shared_writes, separate_sizes[-1:])
+                for one_by_one, together in zip(separate, shared, strict=True):
+                    self.assertEqual(together, one_by_one)
+                self.assertEqual(shared[0], pool)
+                self.assertEqual(
+                    [identity_existed for *_counts, identity_existed in shared[5]], known
+                )
+
+    def test_admission_that_pushes_out_a_failed_node_clears_its_incident_from_the_report(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir, ExitStack() as cleanup:
+            manager = self._minimal_manager(Path(temp_dir), tier3_enabled=True)
+            cleanup.callback(manager.close, timeout_seconds=3.0)
+            pool = [self._admitted_node(index, latency_ms=50 + index) for index in range(3)]
+            self.assertEqual(len(manager._store_tier3_admissions(pool, max_pool_size=3)), 3)
+            failed = manager.runtime_nodes["tier3"][-1]
+            manager.apply_runtime_health_observation(
+                {
+                    "tier": "tier3",
+                    "pool_kind": "tier3b",
+                    "identity": manager._node_identity(failed),
+                    "proxy_name": failed.name,
+                    "source": "mihomo_stdout",
+                    "verdict": "confirmed",
+                    "failure_domain": "node",
+                    "incident_id": "incident",
+                    "failure_epoch": 1,
+                    "required_passes": 1,
+                    "quarantine_token": "token",
+                    "runtime_generation": manager.runtime_generation,
+                    "core_generation": 1,
+                    "semantic_digest": "digest",
+                    "observed_monotonic": time.monotonic(),
+                }
+            )
+
+            def counters() -> tuple[int, int, int]:
+                report = manager.tier3_last_collection_report
+                return (
+                    report["runtime_health_unavailable_count"],
+                    report["runtime_overlay_unavailable_count"],
+                    report["runtime_auto_pool_display_healthy_count"],
+                )
+
+            self.assertEqual(counters(), (1, 1, 2))
+            manager._store_tier3_admissions([self._admitted_node(3, latency_ms=10)], max_pool_size=3)
+            self.assertNotIn(failed.name, [node.name for node in manager.runtime_nodes["tier3"]])
+            self.assertEqual(counters(), (0, 0, 3))
+
+    def test_shared_admission_write_that_fails_or_comes_late_changes_nothing(self) -> None:
+        original_save = manager_module.save_snapshot
+        for case in ("raises", "refuses", "stopped", "overtaken"):
+            with (
+                self.subTest(case),
+                tempfile.TemporaryDirectory() as temp_dir,
+                ExitStack() as cleanup,
+            ):
+                manager = self._minimal_manager(Path(temp_dir), tier3_enabled=True)
+                cleanup.callback(manager.close, timeout_seconds=3.0)
+                cancel = threading.Event()
+                scope = {
+                    "max_pool_size": 25,
+                    "refresh_epoch": manager._tier3_refresh_epoch,
+                    "cancel_event": cancel,
+                }
+
+                def save(*args, **kwargs):
+                    if case == "raises":
+                        raise PermissionError("held by a scanner")
+                    if case == "refuses":
+                        return False
+                    saved = original_save(*args, **kwargs)
+                    if case == "stopped":
+                        cancel.set()
+                    else:
+                        with manager._tier3_active_stream_lock:
+                            manager._tier3_refresh_epoch += 1
+                    return saved
+
+                def state() -> tuple[Any, ...]:
+                    return (
+                        [node.name for node in manager.runtime_nodes["tier3"]],
+                        manager.tier3_auto_pool_count_snapshot(),
+                        [dict(event) for event in manager.tier3_pool_mutation_ledger],
+                        manager.tier3_report_revision,
+                        dict(manager.tier3_last_collection_report),
+                        manager.tier3_last_collection_at,
+                    )
+
+                self.assertEqual(
+                    len(manager._store_tier3_admissions([self._admitted_node(0)], **scope)), 1
+                )
+                before = state()
+                with (
+                    patch.object(manager_module, "save_snapshot", save),
+                    patch.object(manager, "_queue_tier3_source_state_persist") as persist,
+                    patch.object(manager, "_queue_tier3_observation_facts") as observe,
+                    (
+                        self.assertRaises(PermissionError)
+                        if case == "raises"
+                        else nullcontext()
+                    ),
+                ):
+                    self.assertEqual(
+                        manager._store_tier3_admissions(
+                            [self._admitted_node(1), self._admitted_node(2)], **scope
+                        ),
+                        [],
+                    )
+                self.assertEqual(state(), before)
+                persist.assert_not_called()
+                observe.assert_not_called()
+
+    def test_waiting_admissions_share_one_write_and_stay_balanced(self) -> None:
+        for shared_write_fails, expected_writes in (
+            (False, [1, 8]),
+            # Then every node gets the write of its own that it had before.
+            (True, [1, 8, 2, 3, 4, 5, 6, 7, 8]),
+        ):
+            with (
+                self.subTest(shared_write_fails=shared_write_fails),
+                tempfile.TemporaryDirectory() as temp_dir,
+                ExitStack() as cleanup,
+            ):
+                manager = self._minimal_manager(
+                    Path(temp_dir), tier3_enabled=True,
+                    tier3_overrides={"min_alive_nodes": 3, "max_pool_size": 25},
+                )
+                cleanup.callback(manager.close, timeout_seconds=3.0)
+                with self._admissions_queue_behind_the_first(
+                    8, shared_write_fails=shared_write_fails
+                ) as writes:
+                    self._refresh_with_passing_nodes(manager, 8)
+
+                self.assertEqual(writes, expected_writes)
+                report = manager.tier3_last_collection_report
+                self.assertEqual(
+                    {
+                        name: report[f"source_stream_admission_commit_{name}_count"]
+                        for name in ("enqueued", "attempted", "committed", "skipped", "pending")
+                    },
+                    {"enqueued": 8, "attempted": 8, "committed": 8, "skipped": 0, "pending": 0},
+                )
+                self.assertEqual(
+                    [
+                        (
+                            event["commit_sequence"], event["pool_revision_before"],
+                            event["pool_revision_after"], event["pool_healthy_after"],
+                            event["net_new_pool_growth"],
+                        )
+                        for event in report["source_stream_admission_commit_events"]
+                    ],
+                    [(index, index - 1, index, index, True) for index in range(1, 9)],
+                )
+                persisted = manager_module.load_snapshot(manager.tier3_nodes_file)
+                self.assertEqual(
+                    sorted(node.name for node in persisted.nodes),
+                    sorted(node.name for node in manager.runtime_nodes["tier3"]),
+                )
+                self.assertEqual(len(persisted.nodes), 8)
+
+    def test_refresh_ends_when_an_admission_write_fails(self) -> None:
+        original_save = manager_module.save_snapshot
+        everyone = {f"passing-{index}" for index in range(6)}
+        for case, unwritable, error in (
+            ("one node", {"passing-2"}, PermissionError),
+            ("every node", everyone, MemoryError),
+        ):
+            with (
+                self.subTest(case),
+                tempfile.TemporaryDirectory() as temp_dir,
+                ExitStack() as cleanup,
+            ):
+                manager = self._minimal_manager(
+                    Path(temp_dir), tier3_enabled=True,
+                    tier3_overrides={"min_alive_nodes": 3, "max_pool_size": 25},
+                )
+                cleanup.callback(manager.close, timeout_seconds=3.0)
+
+                def save(snapshot, path, **kwargs):
+                    if unwritable & {node.name for node in snapshot.nodes}:
+                        raise error
+                    return original_save(snapshot, path, **kwargs)
+
+                def pool() -> set[str]:
+                    return {node.name for node in manager.runtime_nodes["tier3"]}
+
+                refresh = threading.Thread(
+                    target=self._refresh_with_passing_nodes, args=(manager, 6), daemon=True
+                )
+                with (
+                    patch.object(manager_module, "save_snapshot", save),
+                    self.assertLogs(manager.logger, "WARNING") as logged,
+                ):
+                    refresh.start()
+                    refresh.join(timeout=30)
+                    ended = not refresh.is_alive()
+                    if not ended:
+                        manager.request_stop()
+                        refresh.join(timeout=10)
+                    self.assertTrue(ended, "still waiting for a failed commit")
+                self.assertEqual(
+                    sum("admission commit failed" in line for line in logged.output),
+                    len(unwritable),
+                )
+
+                report = manager.tier3_last_collection_report
+                self.assertEqual(
+                    {
+                        name: report[f"source_stream_admission_commit_{name}_count"]
+                        for name in ("enqueued", "attempted", "committed", "skipped", "pending")
+                    },
+                    {
+                        "enqueued": 6, "attempted": 6, "committed": 6 - len(unwritable),
+                        "skipped": len(unwritable), "pending": 0,
+                    },
+                )
+                self.assertEqual(
+                    [
+                        event["rejected_reason"]
+                        for event in report["source_stream_admission_commit_events"]
+                        if not event["commit_accepted"]
+                    ],
+                    ["commit_failed"] * len(unwritable),
+                )
+                self.assertEqual(pool(), everyone - unwritable)
+                persisted = manager_module.load_snapshot(manager.tier3_nodes_file)
+                self.assertEqual({node.name for node in persisted.nodes}, pool())
+
+                # The next refresh picks up what could not be written.
+                self._refresh_with_passing_nodes(manager, 6)
+                self.assertEqual(pool(), everyone)
+
+    def test_stop_after_a_shared_write_keeps_its_nodes_committed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir, ExitStack() as cleanup:
+            manager = self._minimal_manager(
+                Path(temp_dir), tier3_enabled=True,
+                tier3_overrides={"min_alive_nodes": 3, "max_pool_size": 25},
+            )
+            cleanup.callback(manager.close, timeout_seconds=3.0)
+            results: list[object] = []
+            original_result = Tier3ValidationDomain._admission_result
+            original_store = manager._store_tier3_admissions
+
+            def record(domain, intent, result):
+                results.append(result)
+                return original_result(domain, intent, result)
+
+            def store_then_stop(admitted, **kwargs):
+                stored = original_store(admitted, **kwargs)
+                if len(admitted) > 1:
+                    manager.request_stop()
+                return stored
+
+            with (
+                patch.object(Tier3ValidationDomain, "_admission_result", record),
+                patch.object(manager, "_store_tier3_admissions", store_then_stop),
+                self._admissions_queue_behind_the_first(8) as writes,
+            ):
+                self._refresh_with_passing_nodes(manager, 8)
+
+            self.assertEqual(writes, [1, 8])
+            self.assertEqual(len(manager.runtime_nodes["tier3"]), 8)
+            self.assertEqual([type(result) for result in results], [AdmissionCommitted] * 8)
+
+    @contextmanager
+    def _admissions_queue_behind_the_first(
+        self, count: int, *, shared_write_fails: bool = False
+    ) -> Iterator[list[int]]:
+        """Queue one node, and the others only while its commit is held.
+
+        Yields the pool size of every snapshot the admission committer writes.
+        """
+
+        writes: list[int] = []
+        queued: list[AdmissionIntent] = []
+        first_is_held = threading.Event()
+        all_queued = threading.Event()
+        original_put = Tier3AdmissionCommitQueue.put_nowait
+        original_commit = Tier3ValidationDomain._commit_intent
+        original_save = manager_module.save_snapshot
+
+        def put(admissions, intent):
+            if queued:
+                first_is_held.wait(timeout=10)
+            queued.append(intent)
+            accepted = original_put(admissions, intent)
+            if len(queued) >= count:
+                all_queued.set()
+            return accepted
+
+        def commit(domain, intent):
+            first_is_held.set()
+            all_queued.wait(timeout=10)
+            return original_commit(domain, intent)
+
+        def save(snapshot, path, **kwargs):
+            if threading.current_thread().name == "tier3-admission-commit-queue":
+                writes.append(len(snapshot.nodes))
+                carries_several = len(snapshot.nodes) - sum(writes[-2:-1]) > 1
+                if carries_several and shared_write_fails:
+                    raise PermissionError("held by a scanner")
+            return original_save(snapshot, path, **kwargs)
+
+        with (
+            patch.object(Tier3AdmissionCommitQueue, "put_nowait", put),
+            patch.object(Tier3ValidationDomain, "_commit_intent", commit),
+            patch.object(manager_module, "save_snapshot", save),
+        ):
+            yield writes
+
+    def _refresh_with_passing_nodes(self, manager: ProxyTierManager, count: int) -> None:
+        """Run one real refresh whose fixture validator passes every node."""
+
+        url = "https://floor.example/sub"
+        Path(manager.sources_file).write_text(
+            f"subscription_urls:\n  - {url}\n"
+            "github_repos: []\ntelegram_channels: []\nlocal_files: []\n",
+            encoding="utf-8",
+        )
+        manager.runtime_source_fetch_proxy_provider = lambda phase: (
+            "http://127.0.0.1:19099" if phase == "core" else None
+        )
+        collected = [
+            Node(
+                name=f"passing-{index}",
+                protocol="ss",
+                uri=f"ss://passing-{index}",
+                address=f"passing-{index}.example",
+                port=8388,
+                tier="tier3",
+                method="aes-256-gcm",
+                password="pass",
+                extra={
+                    "source_origin": "bootstrap",
+                    "tier3_origin": "bootstrap",
+                    "fixture_validation_outcome": "pass",
+                },
+            )
+            for index in range(count)
+        ]
+
+        async def fake_collect(*_args, **kwargs):
+            report = CollectionReport(
+                source_count=1,
+                configured_source_count=1,
+                fetched_sources=1,
+                failed_sources=0,
+                node_count=len(collected),
+                sources=[
+                    {
+                        "type": "subscription_url",
+                        "value": url,
+                        "ok": True,
+                        "pending": False,
+                        "status": "ok",
+                        "retryable": False,
+                        "egress_mode": "runtime_proxy",
+                        "node_count": len(collected),
+                    }
+                ],
+            )
+            observer = kwargs.get("source_observer")
+            if callable(observer):
+                observer(list(collected), report)
+            return list(collected), report
+
+        with (
+            patch.object(
+                manager_module, "collect_nodes_from_sources_with_report", fake_collect
+            ),
+            self._patch_tier3_tcp_probe(lambda _node: True, latency_ms=20),
+        ):
+            manager.refresh_tier3(
+                suppress_intervention_alert=True, startup_mode=False
+            )
 
     def test_fast_commit_only_sanitizes_durable_pool_fields_under_pool_lock(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir, ExitStack() as cleanup:

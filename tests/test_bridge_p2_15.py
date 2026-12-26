@@ -6,6 +6,7 @@ profile, no Mihomo, no network, no registry.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -21,12 +22,14 @@ import bridge_protocol as protocol
 from bridge_jobs import JobEventRecorder, JobExecutor, JobFailure
 from config_store import ConfigStore
 from import_service import ImportService
+from parser import parse_node_uri
+from tier1_protocols import expand_tier1_entry
 
 
 SECRET_PASSWORD = "Zq9-fixture-secret-Pw"
 SECRET_UUID = "5d2f1c3e-7a41-4b8e-9c60-0f1e2d3c4b5a"
 VLESS_A = (f"vless://{SECRET_UUID}@a.example.test:443?encryption=none&security=reality"
-           "&type=tcp&pbk=pubkeyA&sid=abcd&sni=www.example.test#Alpha")
+           "&type=tcp&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd&sni=www.example.test#Alpha")
 TROJAN_B = f"trojan://{SECRET_PASSWORD}@b.example.test:443?security=tls&sni=b.example.test#Bravo"
 BROKEN = "vless://not-a-valid-node"
 SUB_URL = "https://sub.example.test/api/v1/client/subscribe?token=Zq9-sub-token-77"
@@ -459,6 +462,33 @@ def test_paste_duplicate_is_conflict_and_unsaved(tmp_path):
     assert len(local_nodes(runtime, "exit")) == 1
 
 
+def test_paste_takes_a_wireguard_file_on_every_tier(tmp_path):
+    from bridge_redact import KnownSecrets, redact_text
+    private, shared, header, public = (base64.b64encode(bytes([first]) * 32).decode() for first in range(1, 5))
+    interface = (f"[Interface]\nPrivateKey = {private}\nAddress = 10.0.0.2/32\nHeaderProtectionKey = {header}\n"
+                 "S1 = 12\nS2 = 12\nS3 = 12\nS4 = 12\n\n")
+    file = interface + f"[Peer]\nPublicKey = {public}\nPresharedKey = {shared}\nEndpoint = w.example.test:443\n"
+    runtime, handler, secrets = make(tmp_path)
+    for tier, layer in bimport.PROTOCOL_LAYERS.items():
+        preview = handler.preview({"tier": tier, "text": file}, Context())
+        assert_preview_data(preview)
+        assert (preview["accepted"], preview["rejected"]) == (1, []), tier
+        result = paste(handler, preview["plan_id"], tier=tier)
+        assert_job_result("import.apply", result, done=True)
+        saved = local_nodes(runtime, layer)[0]
+        node = parse_node_uri(saved.get("uri") or saved.get("imported_link"))
+        assert (node.protocol, node.address, node.port, node.password) == ("wireguard", "w.example.test", 443, private)
+        # A failure may quote the pasted text in the log.
+        known = KnownSecrets(secrets.events[-2][1])
+        assert not [key for key in (private, shared, header) if key in redact_text(file, known_secrets=known)]
+
+    for text, reason in ((interface + f"[Peer]\nPublicKey = {public}\n", "missing_wireguard_endpoint"),
+                         (file + file.partition("\n\n")[2].replace("w.example", "v.example"), "exactly_one_node_required")):
+        data = handler.preview({"tier": "sentinel", "text": text}, Context())
+        assert_preview_data(data)
+        assert reason in [error["reason_code"] for error in data["rejected"]]
+
+
 def test_running_core_applies_by_one_strict_reload(tmp_path):
     from runtime_reload_gate import RuntimeReloadReason
     runtime, handler, _ = make(tmp_path, core_running=True)
@@ -625,6 +655,52 @@ def test_manual_validation_rejects_before_write(tmp_path):
     assert runtime.calls == []
 
 
+def test_manual_names_the_field_with_a_damaged_value(tmp_path):
+    """The link built from the form would only be refused as a whole."""
+    runtime, handler, _ = make(tmp_path)
+    key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA"
+    wireguard = {"name": "W", "server": "w.example.test", "port": 51820, "private_key": key, "public_key": key + "=",
+                 "local_address": "10.0.0.2/32, fd00::2/128"}
+    vless = {"name": "V", "server": "v.example.test", "port": 443, "uuid": SECRET_UUID, "network": "tcp",
+             "encryption": f"mlkem768x25519plus.native.0rtt.{key}", "security": "reality", "public_key": key,
+             "sni": "sni.example.test"}
+    cases = [
+        ("wireguard", wireguard, "private_key", "abc"),
+        ("wireguard", wireguard, "public_key", key[:-1]),
+        ("wireguard", wireguard, "local_address", "10.0.0.300/32"),
+        ("vless_reality", vless, "public_key", key + "="),
+        ("vless_reality", vless, "short_id", "abc"),
+        ("vless_reality", vless, "encryption", "mlkem768x25519plus.native.0rtt.abc"),
+        *((protocol_key, fields, "server", value) for protocol_key, fields in (("wireguard", wireguard), ("vless_reality", vless))
+          for value in ("http://w.example.test", "w.example.test:443", "w .example.test", "w.example.test/path")),
+    ]
+    for protocol_key, fields, field, value in cases:
+        with pytest.raises(JobFailure) as info:
+            manual(handler, "gateway", protocol_key, {**fields, field: value})
+        code, result = failed(info)
+        assert (code, result["apply_error"]["reason_code"], result["apply_error"].get("field")) == (
+            "validation", "field_invalid", field), (protocol_key, field)
+        assert_job_result("import.apply", result, done=False)
+    # In a multi-protocol node the page needs to know whose field it is; the server is shared.
+    shadowsocks = {"port": 8388, "method": "2022-blake3-aes-128-gcm", "password": "abc"}
+    for first, second, field in (
+            ({**wireguard, "private_key": "abc"}, shadowsocks, "chain.0.fields.private_key"),
+            (wireguard, shadowsocks, "chain.1.fields.password"),
+            (wireguard, {**shadowsocks, "method": "rot13"}, "chain.1.fields.method"),
+            ({**wireguard, "server": "w.example.test:443"}, shadowsocks, "server"),
+            ({**wireguard, "server": ""}, shadowsocks, "server")):
+        with pytest.raises(JobFailure) as info:
+            handler.apply({"tier": "vanguard", "mode": "chain", "chain": [
+                {"protocol": "wireguard", "fields": first}, {"protocol": "ss", "fields": second}]}, Context("op-chain"))
+        assert failed(info)[1]["apply_error"].get("field") == field
+        assert_job_result("import.apply", failed(info)[1], done=False)
+    assert runtime.calls == []
+    # A value left behind in a hidden field does not count; the short ID may be missing.
+    for protocol_key, fields in (("wireguard", wireguard), ("vless_reality", vless),
+                                 ("vless_reality", {**vless, "security": "tls", "public_key": "abc"})):
+        assert manual(handler, "gateway", protocol_key, fields)["saved"] is True
+
+
 def test_manual_values_are_checked_against_the_catalog(tmp_path):
     runtime, handler, _ = make(tmp_path)
     tuic = {"name": "T", "server": "t.example.test", "port": 443, "uuid": SECRET_UUID, "password": "tuic-pw"}
@@ -661,6 +737,32 @@ def test_manual_values_are_checked_against_the_catalog(tmp_path):
     uri = local_nodes(runtime, "exit")[0]["uri"]
     # An empty choice is "not filled": the builder applies its own fallback, as in Qt.
     assert ":8443?" in uri and "udp_relay_mode=quic" in uri and "congestion_control=bbr" in uri
+
+
+def test_manual_server_and_password_reach_the_node_as_typed(tmp_path):
+    """An IPv6 address, with or without brackets, and any character in a password."""
+    runtime, handler, _ = make(tmp_path)
+    password = "p@s s#?/%41:+&=密码"
+    typed = {"[2001:db8::1]": "2001:db8::1", "2001:db8::2": "2001:db8::2", " h。example.test ": "h.example.test"}
+    forms = {"ss": {"method": "aes-256-gcm", "password": password}, "trojan": {"network": "tcp", "password": password},
+             "vmess": {"uuid": SECRET_UUID, "network": "tcp", "security": "none"}}
+    for protocol_key, fields in forms.items():
+        for server, address in typed.items():
+            assert manual(handler, "gateway", protocol_key, {
+                "name": "N", "server": server, "port": 8388, **fields})["saved"] is True
+            node = parse_node_uri(local_nodes(runtime, "exit")[-1]["uri"])
+            assert (node.address, node.port, node.password) == (address, 8388, fields.get("password"))
+    assert handler.apply({"tier": "vanguard", "mode": "chain", "chain": [
+        {"protocol": "ss", "fields": {"name": "Combo", "server": "[2001:db8::1]", "port": 8388, "password": password,
+                                      "method": "aes-256-gcm"}},
+        {"protocol": "trojan", "fields": {"port": 8443, "password": password, "network": "tcp"}},
+    ]}, Context("op-chain"))["saved"] is True
+    assert manual(handler, "vanguard", "argo_xhttp", {
+        "name": "Argo", "server": "[2001:db8::1]", "port": 8443, "uuid": SECRET_UUID, "security": "tls",
+        "sni": "edge.example.test", "host": "edge.example.test", "path": "/xh"})["saved"] is True
+    nodes = [node for entry in local_nodes(runtime, "tier1") for node in expand_tier1_entry(entry)]
+    assert [(node.address, node.port, node.password) for node in nodes] == [
+        ("2001:db8::1", 8388, password), ("2001:db8::1", 8443, password), ("2001:db8::1", 8443, None)]
 
 
 def test_manual_argo_on_vanguard_uses_the_multiprotocol_entry(tmp_path):

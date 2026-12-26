@@ -3,6 +3,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
+from collections import deque
 from typing import Callable
 
 from tier3_validation_protocol import (
@@ -15,18 +16,40 @@ from tier3_validation_protocol import (
 AdmissionResult = AdmissionCommitted | AdmissionRejected
 
 
+IntentKey = tuple[str, str, str, int]
+
+
+def admission_intent_key(intent: AdmissionIntent) -> IntentKey:
+    return (
+        intent.refresh_epoch,
+        intent.candidate_digest,
+        intent.lease_id,
+        int(intent.sequence),
+    )
+
+
 class Tier3AdmissionCommitQueue:
-    """Serializes admission intents before the central pool mutation gateway."""
+    """Serializes admission intents before the central pool mutation gateway.
+
+    Intents that are already waiting when the committer gets to them are first
+    offered to ``store_waiting`` together, so they can share one durable write.
+    Each is still committed on its own right after, in order, and must not
+    depend on that offer.  Nothing ever waits for a group to form.
+    """
 
     def __init__(
         self,
         commit: Callable[[AdmissionIntent], AdmissionResult],
         result_sink: Callable[[AdmissionIntent, AdmissionResult], None],
         *,
+        store_waiting: Callable[[list[AdmissionIntent]], None] | None = None,
+        group_limit: int = 16,
         capacity: int = 256,
     ) -> None:
         self._commit = commit
         self._result_sink = result_sink
+        self._store_waiting = store_waiting
+        self._group_limit = max(1, int(group_limit)) if store_waiting else 1
         self._queue: queue.Queue[AdmissionIntent | None] = queue.Queue(
             maxsize=max(1, int(capacity))
         )
@@ -36,7 +59,7 @@ class Tier3AdmissionCommitQueue:
         self._stopped = threading.Event()
         self._pending_condition = threading.Condition()
         self._pending = 0
-        self._seen_intents: set[tuple[str, str, str, int]] = set()
+        self._seen_intents: set[IntentKey] = set()
 
     def start(self) -> None:
         if self._thread is not None:
@@ -88,19 +111,39 @@ class Tier3AdmissionCommitQueue:
             return not thread.is_alive()
         return True
 
+    def _take_waiting(self) -> deque[AdmissionIntent | None]:
+        taken: deque[AdmissionIntent | None] = deque([self._queue.get()])
+        while taken[-1] is not None and len(taken) < self._group_limit:
+            try:
+                taken.append(self._queue.get_nowait())
+            except queue.Empty:
+                break
+        fresh: dict[IntentKey, AdmissionIntent] = {}
+        for intent in taken:
+            if intent is not None:
+                key = admission_intent_key(intent)
+                if key not in self._seen_intents:
+                    fresh.setdefault(key, intent)
+        if len(fresh) > 1 and self._store_waiting is not None:
+            try:
+                self._store_waiting(list(fresh.values()))
+            except Exception:
+                # Each commit then does its own write and reports its own
+                # failure.
+                pass
+        return taken
+
     def _run(self) -> None:
+        waiting: deque[AdmissionIntent | None] = deque()
         try:
             while True:
-                intent = self._queue.get()
+                if not waiting:
+                    waiting = self._take_waiting()
+                intent = waiting.popleft()
                 try:
                     if intent is None:
                         return
-                    intent_key = (
-                        intent.refresh_epoch,
-                        intent.candidate_digest,
-                        intent.lease_id,
-                        int(intent.sequence),
-                    )
+                    intent_key = admission_intent_key(intent)
                     if intent_key in self._seen_intents:
                         result = AdmissionRejected(
                             refresh_epoch=intent.refresh_epoch,

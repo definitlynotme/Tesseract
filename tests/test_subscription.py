@@ -187,7 +187,7 @@ class SubscriptionTests(unittest.TestCase):
                                 "vless_link": (
                                     "vless://11111111-1111-1111-1111-111111111111@192.0.2.156:443"
                                     "?encryption=none&flow=xtls-rprx-vision&security=reality"
-                                    "&type=tcp&pbk=test-public-key&sid=abcd&sni=www.microsoft.com&fp=chrome#Example-VPS"
+                                    "&type=tcp&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd&sni=www.microsoft.com&fp=chrome#Example-VPS"
                                 ),
                             }
                         ],

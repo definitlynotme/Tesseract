@@ -130,7 +130,7 @@ def build_structured_node_uri(protocol: str, field: FieldReader) -> str:
     if protocol == "trojan":
         return _build_trojan_uri(fields)
     if protocol == "ss":
-        return f"ss://{fields.method}:{fields.password}@{fields.server}:{fields.port}#{_fragment(fields)}"
+        return f"ss://{fields.method}:{quote(fields.password, safe='')}@{_endpoint(fields)}#{_fragment(fields)}"
     if protocol == "anytls":
         return _build_anytls_uri(fields)
     if protocol == "naive":
@@ -143,13 +143,13 @@ def build_structured_node_uri(protocol: str, field: FieldReader) -> str:
         )
         return (
             f"naive://{quote(fields.username, safe='')}:{quote(fields.password, safe='')}"
-            f"@{fields.server}:{fields.port}?{query}#{_fragment(fields)}"
+            f"@{_endpoint(fields)}?{query}#{_fragment(fields)}"
         )
     if protocol == "socks5":
         credentials = ""
         if fields.username or fields.password:
             credentials = f"{quote(fields.username, safe='')}:{quote(fields.password, safe='')}@"
-        return f"socks5://{credentials}{fields.server}:{fields.port}#{_fragment(fields)}"
+        return f"socks5://{credentials}{_endpoint(fields)}#{_fragment(fields)}"
     if protocol == "hysteria2":
         return _build_hysteria2_uri(fields)
     if protocol == "tuic":
@@ -157,6 +157,11 @@ def build_structured_node_uri(protocol: str, field: FieldReader) -> str:
     if protocol == "wireguard":
         return _build_wireguard_uri(fields)
     raise ValueError(f"unsupported structured protocol: {protocol}")
+
+
+def _endpoint(fields: StructuredNodeFields) -> str:
+    server = f"[{fields.server}]" if ":" in fields.server else fields.server
+    return f"{server}:{fields.port}"
 
 
 def _build_vless_reality_uri(fields: StructuredNodeFields) -> str:
@@ -176,7 +181,7 @@ def _build_vless_reality_uri(fields: StructuredNodeFields) -> str:
     ]
     if fields.skip_cert_verify:
         params.append(("allowInsecure", "1"))
-    return f"vless://{quote(fields.uuid_value, safe='')}@{fields.server}:{fields.port}?{_build_query(params)}#{_fragment(fields)}"
+    return f"vless://{quote(fields.uuid_value, safe='')}@{_endpoint(fields)}?{_build_query(params)}#{_fragment(fields)}"
 
 
 def _build_vmess_uri(fields: StructuredNodeFields) -> str:
@@ -221,14 +226,14 @@ def _build_trojan_uri(fields: StructuredNodeFields) -> str:
     ]
     if fields.skip_cert_verify:
         params.append(("allowInsecure", "1"))
-    return f"trojan://{quote(fields.password, safe='')}@{fields.server}:{fields.port}?{_build_query(params)}#{_fragment(fields)}"
+    return f"trojan://{quote(fields.password, safe='')}@{_endpoint(fields)}?{_build_query(params)}#{_fragment(fields)}"
 
 
 def _build_anytls_uri(fields: StructuredNodeFields) -> str:
     params = [("sni", fields.sni), ("alpn", fields.alpn), ("fp", fields.fingerprint)]
     if fields.skip_cert_verify:
         params.append(("insecure", "1"))
-    return f"anytls://{quote(fields.password, safe='')}@{fields.server}:{fields.port}?{_build_query(params)}#{_fragment(fields)}"
+    return f"anytls://{quote(fields.password, safe='')}@{_endpoint(fields)}?{_build_query(params)}#{_fragment(fields)}"
 
 
 def _build_hysteria2_uri(fields: StructuredNodeFields) -> str:
@@ -240,7 +245,7 @@ def _build_hysteria2_uri(fields: StructuredNodeFields) -> str:
     if fields.alpn:
         params.append(("alpn", fields.alpn))
     params.append(("insecure", "1" if fields.skip_cert_verify else "0"))
-    return f"hysteria2://{quote(fields.password, safe='')}@{fields.server}:{fields.port}?{_build_query(params)}#{_fragment(fields)}"
+    return f"hysteria2://{quote(fields.password, safe='')}@{_endpoint(fields)}?{_build_query(params)}#{_fragment(fields)}"
 
 
 def _build_tuic_uri(fields: StructuredNodeFields) -> str:
@@ -253,7 +258,7 @@ def _build_tuic_uri(fields: StructuredNodeFields) -> str:
     ]
     if fields.skip_cert_verify:
         params.append(("allow_insecure", "1"))
-    return f"tuic://{quote(fields.uuid_value, safe='')}:{quote(fields.password, safe='')}@{fields.server}:{fields.port}?{_build_query(params)}#{_fragment(fields)}"
+    return f"tuic://{quote(fields.uuid_value, safe='')}:{quote(fields.password, safe='')}@{_endpoint(fields)}?{_build_query(params)}#{_fragment(fields)}"
 
 
 def _build_wireguard_uri(fields: StructuredNodeFields) -> str:
@@ -266,4 +271,4 @@ def _build_wireguard_uri(fields: StructuredNodeFields) -> str:
         params.append(("reserved", fields.reserved))
     if fields.mtu:
         params.append(("mtu", fields.mtu))
-    return f"wireguard://{quote(fields.private_key, safe='')}@{fields.server}:{fields.port}?{_build_query(params)}#{_fragment(fields)}"
+    return f"wireguard://{quote(fields.private_key, safe='')}@{_endpoint(fields)}?{_build_query(params)}#{_fragment(fields)}"

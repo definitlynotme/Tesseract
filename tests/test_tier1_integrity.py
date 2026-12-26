@@ -44,7 +44,14 @@ class Tier1IntegrityTests(unittest.TestCase):
         self.assertIn("address mismatch (parsed.example != configured.example)", issues)
         self.assertIn("port mismatch (8443 != 443)", issues)
         self.assertIn("missing reality public key", issues)
-        self.assertIn("missing reality short id", issues)
+
+    def test_reality_needs_no_short_id(self) -> None:
+        for extra in ({"pbk": "public-key"}, {"pbk": "public-key", "sid": ""}):
+            with self.subTest(extra=extra):
+                self.assertEqual(tier1_link_integrity_issues(reality_node(extra=extra), {}), [])
+
+    def test_brackets_around_an_ipv6_address_are_no_mismatch(self) -> None:
+        self.assertEqual(tier1_link_integrity_issues(reality_node(address="2001:db8::1"), {"address": "[2001:db8::1]"}), [])
 
     def test_invalid_configured_port_becomes_integrity_error_instead_of_crashing(self) -> None:
         node = reality_node()

@@ -3,6 +3,7 @@ import json
 import unittest
 from urllib.parse import parse_qs, urlparse
 
+from parser import analyze_content_blob
 from structured_node_uri import build_structured_node_uri
 
 
@@ -160,6 +161,21 @@ class StructuredNodeUriTests(unittest.TestCase):
         )
 
         self.assertNotIn("obfs-password", query)
+
+    def test_server_and_password_reach_the_node_as_typed(self) -> None:
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA="
+        for protocol in ("vless_reality", "vmess", "trojan", "ss", "anytls", "naive", "socks5", "hysteria2", "tuic",
+                         "wireguard"):
+            for server in ("h.example", "192.0.2.1", "2001:db8::1"):
+                for password in ("pw", "p@s s#?/%41:+&=密码"):
+                    with self.subTest(protocol=protocol, server=server, password=password):
+                        uri = self._build(protocol, {"server": server, "port": 8443, "username": "user",
+                                                     "password": password, "private_key": key, "public_key": key})
+                        report = analyze_content_blob(uri, source="form", tier="tier1")
+                        self.assertEqual([(node.address, node.port) for node in report.nodes], [(server, 8443)],
+                                         [issue.code for issue in report.rejected])
+                        if protocol not in {"vless_reality", "vmess", "wireguard"}:
+                            self.assertEqual(report.nodes[0].password, password)
 
     def test_unsupported_protocol_raises(self) -> None:
         with self.assertRaises(ValueError):

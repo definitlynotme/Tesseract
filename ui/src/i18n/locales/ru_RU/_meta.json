@@ -3519,7 +3519,7 @@
     "src_hash": "52050b199a7aa00b"
   },
   "errors.import.invalid_node_uri": {
-    "src_hash": "12d85a4e7ce4491f"
+    "src_hash": "5a39a5bf846b1130"
   },
   "errors.import.invalid_port": {
     "src_hash": "67110148f12e9140"
@@ -3562,6 +3562,9 @@
   },
   "errors.import.missing_wireguard_address": {
     "src_hash": "8f6a306d9f0dcb9e"
+  },
+  "errors.import.missing_wireguard_endpoint": {
+    "src_hash": "bd2ec179966e0355"
   },
   "errors.import.missing_wireguard_keys": {
     "src_hash": "bf1330757e4794fe"
@@ -7338,10 +7341,10 @@
     "src_hash": "3ee2f2c8321530f0"
   },
   "tiers.import.paste.aria": {
-    "src_hash": "5f85cd4cd6bee0be"
+    "src_hash": "2bc3b6736429eedf"
   },
   "tiers.import.paste.ph": {
-    "src_hash": "9ce7f189746c53e9"
+    "src_hash": "4cf4cdc0e75e8da4"
   },
   "tiers.import.recognizing": {
     "src_hash": "a4695d5487c51cf2"

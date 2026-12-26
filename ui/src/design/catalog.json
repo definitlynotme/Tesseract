@@ -2999,14 +2999,6 @@
           "reality"
          ]
         }
-       ],
-       "required_when": [
-        {
-         "field": "security",
-         "values": [
-          "reality"
-         ]
-        }
        ]
       }
      },

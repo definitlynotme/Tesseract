@@ -80,7 +80,7 @@ def _credential_for(cipher: str) -> str:
 
 class ShadowsocksCipherContractTests(unittest.TestCase):
     def test_capability_is_the_exact_mihomo_1_19_24_set(self) -> None:
-        self.assertEqual(MIHOMO_SHADOWSOCKS_VERSION, "1.19.34")
+        self.assertEqual(MIHOMO_SHADOWSOCKS_VERSION, "1.19.36")
         self.assertEqual(SUPPORTED_SHADOWSOCKS_CIPHERS, frozenset(OFFICIAL_MIHOMO_1_19_24_CIPHERS))
         self.assertEqual(len(SHADOWSOCKS_CIPHER_CHOICES), 34)
         self.assertEqual(SHADOWSOCKS_CIPHER_CHOICES[0], DEFAULT_SHADOWSOCKS_CIPHER)
@@ -204,6 +204,12 @@ class ShadowsocksCipherContractTests(unittest.TestCase):
         self.assertEqual(issue.code, "invalid_ss_2022_key_length")
         self.assertEqual(issue.params["key_index"], 2)
 
+        # The core refuses the whole configuration over a chain for this method.
+        issue = validate_shadowsocks_credential("2022-blake3-chacha20-poly1305", f"{key}:{key}")
+
+        assert issue is not None
+        self.assertEqual(issue.code, "invalid_ss_2022_key_base64")
+
     def test_none_allows_empty_password_and_only_emits_the_short_notice(self) -> None:
         capability = shadowsocks_cipher_capability("none")
         self.assertIsNotNone(capability)
@@ -300,7 +306,10 @@ class CrossProtocolTemplateCapabilityTests(unittest.TestCase):
                     cipher = values.get("method", DEFAULT_SHADOWSOCKS_CIPHER)
                     values["password"] = _credential_for(cipher)
                 if spec.key == "vless_reality" and values.get("security", "reality") == "reality":
+                    values["public_key"] = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA"
                     values["short_id"] = "abcd"
+                if spec.key == "wireguard":
+                    values["private_key"] = values["public_key"] = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA="
                 with self.subTest(protocol=spec.key, case=label):
                     uri = build_structured_node_uri(
                         spec.key,

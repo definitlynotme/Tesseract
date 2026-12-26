@@ -8,12 +8,13 @@ from pathlib import Path
 import yaml
 
 from alerts import AlertManager
-from clash_formatter import build_full_clash_config
+from clash_formatter import build_full_clash_config, node_to_clash_proxy
 from config_store import ConfigStore
 from import_service import ImportService
 from manager import ProxyTierManager
 from models import NodeStatus
 from tier1_protocols import (
+    _parse_hysteria2_uri,
     expand_tier1_entry,
     ordered_tier1_protocol_keys,
     parse_tier1_multiprotocol_block,
@@ -22,7 +23,7 @@ from tier1_protocols import (
 
 MULTI_PROTOCOL_BLOCK = """
 VLESS Reality:
-vless://11111111-1111-1111-1111-111111111111@example.com:8443?type=tcp&security=reality&encryption=none&flow=xtls-rprx-vision&sni=www.cloudflare.com&fp=chrome&pbk=test-public-key&sid=abcd#vless
+vless://11111111-1111-1111-1111-111111111111@example.com:8443?type=tcp&security=reality&encryption=none&flow=xtls-rprx-vision&sni=www.cloudflare.com&fp=chrome&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd#vless
 
 Hysteria2:
 hysteria2://hy2-password@example.com:443/?obfs=salamander&obfs-password=obfs-pass&sni=hy2.local&insecure=1#hy2
@@ -103,6 +104,112 @@ class Tier1ProtocolTests(unittest.TestCase):
         self.assertIn("xhttp", entry["protocols"])
         self.assertNotIn("argo_xhttp", entry["protocols"])
         self.assertEqual(nodes[0].extra["protocol_key"], "xhttp")
+
+    def test_hysteria2_links_in_a_block_keep_account_and_hop_ports(self) -> None:
+        cases = {
+            "single port": ("h.example:443?sni=h.example", 443, None),
+            "address list": ("h.example:443,20000-30000?sni=h.example", 443, "443,20000-30000"),
+            "range first": ("h.example:20000-30000?sni=h.example", 20000, "20000-30000"),
+            "mport": ("h.example:443?mport=20000-30000&sni=h.example", 443, "20000-30000"),
+        }
+        for scheme in ("hysteria2", "hy2"):
+            for label, (rest, port, ports) in cases.items():
+                with self.subTest(scheme=scheme, label=label):
+                    link = f"{scheme}://bob:pw@{rest}#a"
+                    node = _parse_hysteria2_uri(link, {})
+                    assert node is not None
+                    self.assertEqual((node.password, node.port, node.extra.get("ports")), ("bob:pw", port, ports))
+
+                    entry = parse_tier1_multiprotocol_block(f"Hysteria2:\n{link}", name="Edge VPS")
+                    self.assertEqual((entry["address"], entry["port"]), ("h.example", port))
+                    config = yaml.safe_load(
+                        build_full_clash_config({"tier1": expand_tier1_entry(entry), "tier2": [], "tier3": []})
+                    )
+                    (proxy,) = [item for item in config["proxies"] if item["type"] == "hysteria2"]
+                    self.assertEqual((proxy["password"], proxy["port"], proxy.get("ports")), ("bob:pw", port, ports))
+
+    def test_hysteria2_pin_in_a_block_is_rendered_or_the_block_is_refused(self) -> None:
+        pin = "0123456789abcdef" * 4
+        link = "Hysteria2:\nhy2://bob:pw@h.example:443?insecure=1&pinSHA256={}#a"
+        values = "Hysteria2:\nserver = h.example\npassword = pw\ninsecure = true\npinSHA256 = {}"
+        for block in (link, values):
+            with self.subTest(block=block):
+                (node,) = expand_tier1_entry(parse_tier1_multiprotocol_block(block.format(pin), name="Edge VPS"))
+                proxy = node_to_clash_proxy(node)
+                assert proxy is not None
+                self.assertEqual(proxy["fingerprint"], pin)
+
+        with self.assertRaisesRegex(ValueError, "certificate pin"):
+            parse_tier1_multiprotocol_block(link.format("abcd"), name="Edge VPS")
+
+    def test_options_in_a_block_have_the_type_the_core_reads(self) -> None:
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA="
+        block = f"""
+TUIC:
+server = h.example
+uuid = 11111111-1111-4111-8111-111111111111
+password = pw
+reduce_rtt = 1
+heartbeat_interval = 10s
+congestion_control = bbr
+
+WireGuard:
+server = h.example
+private_key = {key}
+peer_public_key = {key}
+address = 10.0.0.2/32
+reserved = U4An
+Jc = 4
+H1 = 1234567890
+I1 = <b 0x01><r 10>
+RekeyTimeout = 4-7
+RandomTrailers = on
+
+VLESS Reality:
+server = h.example
+uuid = 11111111-1111-4111-8111-111111111111
+pbk = {key[:-1]}
+encryption = mlkem768x25519plus.native.0rtt.{key[:-1]}
+"""
+        nodes = expand_tier1_entry(parse_tier1_multiprotocol_block(block, name="Edge VPS"))
+        proxies = {node.protocol: node_to_clash_proxy(node) or {} for node in nodes}
+        self.assertEqual(sorted(proxies), ["tuic", "vless", "wireguard"])
+        self.assertIs(proxies["tuic"].get("reduce-rtt"), True)
+        self.assertNotIn("heartbeat-interval", proxies["tuic"])
+        self.assertEqual(proxies["tuic"].get("congestion-controller"), "bbr")
+        self.assertEqual(proxies["wireguard"].get("reserved"), [83, 128, 39])
+        self.assertEqual(
+            proxies["wireguard"].get("amnezia-wg-option"),
+            {"jc": 4, "h1": 1234567890, "i1": "<b 0x01><r 10>", "rekey-timeout": "4-7", "random-trailers": True, "version": 3},
+        )
+        self.assertEqual(proxies["vless"].get("reality-opts"), {"public-key": key[:-1], "short-id": ""})
+        self.assertEqual(proxies["vless"].get("encryption"), f"mlkem768x25519plus.native.0rtt.{key[:-1]}")
+
+    def test_ipv6_servers_in_brackets_reach_the_core_without_them(self) -> None:
+        """Most protocols of the core cannot connect to a server in brackets; older versions saved such nodes."""
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA="
+        uuid = "11111111-1111-4111-8111-111111111111"
+        server = "server=[2001:db8::1]\nport=8443\n"
+        blocks = {
+            "AnyTLS": f"{server}password=pw",
+            "Hysteria2": f"{server}password=pw",
+            "Naive": f"{server}username=u\npassword=pw",
+            "TUIC": f"{server}uuid={uuid}\npassword=pw",
+            "WireGuard": f"{server}private_key={key}\npublic_key={key}\nip=10.0.0.2",
+            "VLESS Reality": f"{server}uuid={uuid}\npbk={key[:-1]}",
+            "Argo": f"listen=[2001:db8::1]:8443\nuuid={uuid}",
+            "XHTTP": f"[2001:db8::1]:8443\nuuid={uuid}",
+        }
+        entries = {section: parse_tier1_multiprotocol_block(f"{section}:\n{block}") for section, block in blocks.items()}
+        for section, entry in entries.items():
+            with self.subTest(section=section):
+                self.assertEqual((entry["name"], entry["address"]), ("2001:db8::1", "2001:db8::1"))
+        entries["saved"] = {"address": "[2001:db8::1]", "port": 8443, "protocols": {"anytls": {"password": "pw"}}}
+        for section, entry in entries.items():
+            with self.subTest(section=section):
+                (node,) = expand_tier1_entry(entry)
+                proxy = node_to_clash_proxy(node)
+                self.assertEqual((node.address, proxy["server"], proxy["port"]), ("2001:db8::1", "2001:db8::1", 8443))
 
     def test_multiprotocol_block_rejects_missing_address(self) -> None:
         with self.assertRaisesRegex(ValueError, "missing a server/address"):
@@ -352,7 +459,7 @@ class Tier1WireGuardTests(unittest.TestCase):
     def test_multiprotocol_block_parses_wireguard_section(self) -> None:
         block = """
         VLESS Reality:
-        vless://11111111-1111-1111-1111-111111111111@example.com:8443?type=tcp&security=reality&encryption=none&flow=xtls-rprx-vision&sni=www.cloudflare.com&fp=chrome&pbk=test-public-key&sid=abcd#v
+        vless://11111111-1111-1111-1111-111111111111@example.com:8443?type=tcp&security=reality&encryption=none&flow=xtls-rprx-vision&sni=www.cloudflare.com&fp=chrome&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd#v
 
         WireGuard:
         server=wg.example.com

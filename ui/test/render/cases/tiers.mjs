@@ -45,10 +45,11 @@ const PSEUDO_LENGTH = [
   { selector: 'div\\.ovl-sub', why: '伪语言（T-P5-13 改写理由）：侧板副标题在面板定宽里换行（T-P5-11），伪语言补长的波浪号词不能换行而越出一点；9 种真实语言同一用例完整显示，由全语言矩阵核对' },
 ];
 
+/* an item of the open menu, by its catalog id */
+const pick = label => ({ eval: id => { const b = [...document.querySelectorAll('.menu .menu-i')].find(x => x.querySelector('.menu-l').textContent.trim() === T.t(id)); if (!b) throw new Error('no menu item ' + id); b.click(); }, arg: label });
 // the manual form of the import sheet: socks5 (import.specs), its three required fields
 const manualSocks5 = [...click('.tiers-imp-tabs [data-v="manual"]'), { advance_ms: 20 }, { page_ms: 300 },
-  { click: '#tiers-imp-manual [data-f="protocol"] .select' }, { page_ms: 300 },
-  { eval: id => { const b = [...document.querySelectorAll('.menu .menu-i')].find(x => x.querySelector('.menu-l').textContent.trim() === T.t(id)); if (!b) throw new Error('no menu item ' + id); b.click(); }, arg: 'catalog.socks5' }, { page_ms: 400 },
+  { click: '#tiers-imp-manual [data-f="protocol"] .select' }, { page_ms: 300 }, pick('catalog.socks5'), { page_ms: 400 },
   { fill: ['#tiers-imp-manual [data-f="name"] input', 'manual-one'] }, { fill: ['#tiers-imp-manual [data-f="server"] input', 'm1.example.net'] },
   { fill: ['#tiers-imp-manual [data-f="port"] input', '1080'] }, { page_ms: 200 }];
 // Sentinel, drill into nebula, 管理, reveal its address (the eval fails the case unless it is shown)
@@ -77,6 +78,16 @@ function cancelFailsOnce() {
   sc.name = 'tiers_diagnose_cancel_failed';
   const at = sc.steps.findIndex(x => x.on_invoke && x.on_invoke.cmd === 'nodes.cancelDiagnose');
   sc.steps.splice(at, 0, { on_invoke: { cmd: 'nodes.cancelDiagnose' }, reject: 'rate_limited' });
+  return sc;
+}
+
+// tiers_import_errors whose manual import answers field_invalid on a field instead
+function refusedField(name, args, field) {
+  const sc = SC('tiers_import_errors');
+  sc.name = name;
+  const on = sc.steps.find(x => x.on_invoke && x.on_invoke.cmd === 'import.apply' && x.on_invoke.args.mode === 'manual');
+  on.on_invoke.args = args;
+  Object.assign(on.reply.at(-1).data.error, { code: 'validation', message_key: 'errors.import.field_invalid', reason_code: 'field_invalid', field });
   return sc;
 }
 
@@ -726,6 +737,29 @@ const CASES = [
       [f && f.classList.contains('is-invalid') && f.textContent.includes(T.t('errors.import.duplicate_node')), 'duplicate_node is said on the server field'],
     ];
   }, { extra: { langs: LANGS9 } }),
+  // ... a refused address says what an address looks like
+  base('tiers_import_manual_address_refused', refusedField('tiers_import_manual_address_refused', { tier: 'sentinel', mode: 'manual' }, 'server'),
+    [...go('sentinel'), ...click('.tiers-imp'), ...manualSocks5, { click: '.tiers-imp .ovl-foot .btn-primary' }, { advance_ms: 50 }, { page_ms: 900 }], () => {
+      const f = document.querySelector('#tiers-imp-manual [data-f="server"]');
+      return [[f && f.classList.contains('is-invalid') && f.textContent.includes(T.t('tiers.form.host.invalid')), 'the server field says what an address looks like']];
+    }, { extra: { langs: LANGS9 } }),
+  // ... and in a multi-protocol node the protocol it belongs to is opened (chain.<i>.fields.<id>)
+  base('tiers_import_chain_field_error', refusedField('tiers_import_chain_field_error', { tier: 'vanguard', mode: 'chain' }, 'chain.1.fields.password'), [
+    ...click('.tiers-imp'), ...click('.tiers-imp-tabs [data-v="manual"]'), { advance_ms: 20 }, { page_ms: 300 }, ...click('.tiers-imp-kind [data-v="multi"]'),
+    { click: '.tiers-ce[data-p="vless_reality"] > .icon-btn' }, { page_ms: 500 }, { click: '.tiers-ce-add .btn' }, { page_ms: 300 }, pick('catalog.anytls'), { page_ms: 400 },
+    { fill: ['#tiers-imp-manual [data-f="name"] input', 'combo'] }, { fill: ['#tiers-imp-manual [data-f="host"] input', 'm1.example.net'] },
+    ...click('.tiers-ce[data-p="hysteria2"] .tiers-ce-tg'), // the added one is open already; both are closed again
+    ...['hysteria2', 'anytls'].flatMap(p => [{ fill: [`.tiers-ce[data-p="${p}"] .tiers-ce-port input`, '443'] }, { fill: [`[data-f="${p}.password"] input`, 'pw'] },
+      ...click(`.tiers-ce[data-p="${p}"] .tiers-ce-tg`)]),
+    { click: '.tiers-imp .ovl-foot .btn-primary' }, { advance_ms: 50 }, { page_ms: 900 }], () => {
+    const f = document.querySelector('[data-f="anytls.password"]'), o = document.querySelector('[data-f="hysteria2.password"]');
+    const sent = T.rt.__fake.invocations.filter(i => i.cmd === 'import.apply').map(i => i.args.chain.map(c => c.protocol).join());
+    return [
+      [sent.join() === 'hysteria2,anytls', `the chain is sent in its order (${sent})`],
+      [f && f.classList.contains('is-invalid') && f.offsetParent && f.textContent.includes(T.t('errors.import.field_invalid')), 'the second protocol is open with its password marked'],
+      [o && !o.classList.contains('is-invalid') && !o.offsetParent, 'the first one is untouched'],
+    ];
+  }),
   // F-01 L2 (user feedback 10-27: on Bastion, 导入 showed the paste and the subscription panes on one
   // page until a tab was clicked). The import sheet, opened from the overview's Bastion card (the
   // user's way), shows the selected tab's pane only; the screenshot is that sheet

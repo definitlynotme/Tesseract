@@ -3,12 +3,13 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import ipaddress
 import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Optional
-from urllib.parse import parse_qs, unquote, urlsplit
+from typing import Any, Iterable, Mapping, Optional
+from urllib.parse import SplitResult, parse_qs, quote, unquote, urlencode, urlsplit
 
 from models import Node
 from log_event_reports import log_raw_diagnostic
@@ -229,6 +230,341 @@ def _split_user_host(uri: str, default_port: int) -> tuple[str, str, int]:
     return unquote(userinfo), address, int(parsed.port or default_port)
 
 
+# Mihomo reads at most 28 ports and ranges, separated by commas or slashes.
+_HOP_PORTS = re.compile(r"[0-9]{1,5}(?:-[0-9]{1,5})?(?:[,/][0-9]{1,5}(?:-[0-9]{1,5})?){0,27}")
+
+
+def hop_ports(value: Any) -> str:
+    """Return a Hysteria2 port list (``443,20000-30000``), or "" if the core cannot use it."""
+    text = "".join(str(value or "").split())
+    if _HOP_PORTS.fullmatch(text) and all(1 <= int(port) <= 65535 for port in re.split("[,/-]", text)):
+        return text
+    return ""
+
+
+def is_core_number(value: Any) -> bool:
+    """Whether the core reads this option, a number or its text, as a whole number from 0 up."""
+    return not isinstance(value, bool) and re.fullmatch("0|[1-9][0-9]{0,8}", str(value)) is not None
+
+
+def certificate_pin(value: Any) -> str:
+    """Return a SHA-256 certificate fingerprint as 64 hex digits, or refuse the node."""
+    text = re.sub(r"[:\s-]", "", str(value or "")).lower()
+    if not re.fullmatch("[0-9a-f]{64}", text):
+        raise NodeValidationError("invalid_node_uri", "The certificate pin is damaged.")
+    return text
+
+
+def _is_vless_key(text: str) -> bool:
+    """Whether the core takes this as an X25519 key or as an ML-KEM-768 key, whose numbers are below 3329."""
+    if not re.fullmatch("[A-Za-z0-9_-]{43}|[A-Za-z0-9_-]{1579}", text):
+        return False
+    packed = base64.urlsafe_b64decode(text + "=")[:1152] if len(text) > 43 else b""
+    pairs = (int.from_bytes(packed[index:index + 3], "little") for index in range(0, len(packed), 3))
+    return all(pair & 0xFFF < 3329 and pair >> 12 < 3329 for pair in pairs)
+
+
+def _is_vless_padding(text: str) -> bool:
+    """Whether the core takes these chance-from-to lengths, each but the last with a pause after it."""
+    if not text:
+        return True
+    parts = [re.fullmatch("([0-9]+)-([0-9]+)-([0-9]+)", part) for part in text.split(".")]
+    if not all(parts):
+        return False
+    lengths = [tuple(map(int, part.groups())) for part in parts[::2] if part]
+    return min(lengths[0][1:]) >= 35 and lengths[0][0] >= 100 and sum(max(size[1:]) for size in lengths) <= 65553
+
+
+def vless_encryption(value: Any) -> str:
+    """Return a VLESS node's encryption for the core, "" if it has none, or refuse the node.
+
+    The core refuses the whole configuration over one it cannot read. Without it the server drops
+    the connection.
+    """
+    text = str(value or "").strip()
+    scheme, *parts = text.split(".")
+    if scheme != "mlkem768x25519plus":
+        return ""
+    keys = [part for part in parts[2:] if len(part) >= 20]
+    if not (
+        re.fullmatch("(?:native|xorpub|random)[.][01]rtt", ".".join(parts[:2]))
+        and keys
+        and all(map(_is_vless_key, keys))
+        and _is_vless_padding(".".join(part for part in parts[2:] if len(part) < 20))
+    ):
+        raise NodeValidationError("invalid_node_uri", "The VLESS encryption is damaged.")
+    return text
+
+
+def reality_public_key(value: Any) -> str:
+    """Return a REALITY public key for the core, or refuse the node."""
+    key = str(value or "")
+    if not re.fullmatch("[A-Za-z0-9_-]{43}", key):
+        raise NodeValidationError("invalid_node_uri", "The Reality public key is damaged.")
+    return key
+
+
+def reality_short_id(value: Any) -> str:
+    """Return a REALITY short ID for the core, "" if the server has none, or refuse the node."""
+    short_id = "" if value is None else str(value)
+    if not re.fullmatch("(?:[0-9A-Fa-f]{2}){0,8}", short_id):
+        raise NodeValidationError("invalid_node_uri", "The Reality short ID is damaged.")
+    return short_id
+
+
+def reality_options(node: Node) -> dict[str, str] | None:
+    """Return a node's REALITY key and short ID for the core, or None if it uses ordinary TLS.
+
+    A node that asks for REALITY with a damaged key or short ID is refused. The core rejects the
+    whole configuration over them; without them it would open ordinary TLS to the site REALITY
+    hides behind and send the node's credential there.
+    """
+    extra = node.extra
+    # A Trojan node keeps its link's security only in extra.
+    asked = "reality" in {str(value or "").strip().lower() for value in (node.security, extra.get("security"))}
+    if not asked and extra.get("sid") is None:
+        return None
+    try:
+        return {"public-key": reality_public_key(extra.get("pbk")), "short-id": reality_short_id(extra.get("sid"))}
+    except NodeValidationError:
+        if asked:
+            raise
+        return None
+
+
+# What AmneziaWG adds to WireGuard, and what each value has to look like.
+_AMNEZIA_RANGE = "[0-9]{1,10}(?:-[0-9]{1,10})?"
+_AMNEZIA_SWITCHES = dict.fromkeys(("random-trailers", "disable-cookies"), "1|on|true|yes")
+_AMNEZIA_3_OPTIONS = {
+    "header-protection-key": ".+",
+    **dict.fromkeys(
+        (
+            "content-padding-addition", "rekey-after-time", "rekey-timeout", "reject-after-time",
+            "keepalive-timeout", "max-handshake-attempts",
+        ),
+        _AMNEZIA_RANGE,
+    ),
+    **_AMNEZIA_SWITCHES,
+}
+AMNEZIA_OPTIONS = {
+    "jc": "[0-9]{1,3}",
+    **dict.fromkeys(("jmin", "jmax", "s1", "s2", "s3", "s4"), "[0-9]{1,4}"),
+    "itime": "[0-9]{1,9}",
+    **dict.fromkeys(("h1", "h2", "h3", "h4"), _AMNEZIA_RANGE),
+    **dict.fromkeys(
+        ("i1", "i2", "i3", "i4", "i5", "j1", "j2", "j3"),
+        # Only one way to read a tag: with two, the time to refuse a value doubles with every tag in it.
+        "(?: *<(?:b +[0-9A-Za-z]+|(?!b )[A-Za-z]+(?: +[0-9]{1,4})?)>)+",
+    ),
+    **_AMNEZIA_3_OPTIONS,
+}
+
+
+def amnezia_values(values: Mapping[str, Any]) -> dict[str, Any]:
+    """Pick the AmneziaWG options out of a link's parameters, a block or a file, which spell them differently."""
+    named = {re.sub("[-_]", "", str(name).lower()): value for name, value in values.items() if value is not None}
+    found = {name: named.get(name.replace("-", "")) for name in AMNEZIA_OPTIONS}
+    return {
+        name: int(value) if is_core_number(value) else value for name, value in found.items() if value is not None
+    }
+
+
+def _amnezia_options(extra: Mapping[str, Any]) -> dict[str, int | str | bool]:
+    """Return a node's AmneziaWG options for the core, or refuse the node.
+
+    The core reads most values only when it first uses the node. A negative or huge size or a packet
+    tag without a name can crash it then, and every other node with it.
+    """
+    options: dict[str, int | str | bool] = {}
+    for name, pattern in AMNEZIA_OPTIONS.items():
+        value = extra.get(name)
+        text = "" if value is None else str(value).strip()
+        if text.lower() in ("", "0", "off", "false"):
+            continue
+        if not re.fullmatch(pattern, text, re.IGNORECASE):
+            raise NodeValidationError("invalid_node_uri", "An AmneziaWG option is damaged.")
+        options[name] = name in _AMNEZIA_SWITCHES or (int(text) if text.isdecimal() else text)
+    # The core subtracts one from the other to get a size.
+    if options.get("jmin", 0) > options.get("jmax", 0):
+        raise NodeValidationError("invalid_node_uri", "The AmneziaWG packet sizes are damaged.")
+    if "header-protection-key" in options:
+        options["header-protection-key"] = wireguard_key(options["header-protection-key"])
+    if options.keys() & _AMNEZIA_3_OPTIONS.keys():
+        options["version"] = 3
+    return options
+
+
+def wireguard_key(value: Any) -> str:
+    """Return a WireGuard key for the core, or refuse the node."""
+    # A link that does not escape "+" delivers a space.
+    key = str(value).replace(" ", "+").rstrip("=")
+    if not re.fullmatch("[A-Za-z0-9+/]{43}", key):
+        raise NodeValidationError("invalid_node_uri", "A WireGuard key is damaged.")
+    return key + "="
+
+
+def wireguard_addresses(values: Iterable[Any]) -> dict[str, str]:
+    """Return a WireGuard node's own IPv4 and IPv6 addresses for the core, or refuse the node."""
+    addresses: dict[str, str] = {}
+    for value in values:
+        address = re.split("[/%]", str(value or ""))[0]
+        try:
+            version = ipaddress.ip_address(address).version
+        except ValueError:
+            continue
+        addresses["ip" if version == 4 else "ipv6"] = address
+    if not addresses:
+        raise NodeValidationError("missing_wireguard_address", "WireGuard requires a local IP address.")
+    return addresses
+
+
+def wireguard_options(node: Node) -> dict[str, Any]:
+    """Return a WireGuard node's own options for the core, or refuse the node."""
+    extra = node.extra
+    keys = {
+        "private-key": node.password or extra.get("private-key") or extra.get("private_key"),
+        "public-key": extra.get("public-key") or extra.get("public_key") or extra.get("peer-public-key"),
+        "pre-shared-key": extra.get("pre-shared-key") or extra.get("preshared-key") or extra.get("preshared_key"),
+    }
+    if not str(keys["private-key"] or "").strip() or not str(keys["public-key"] or "").strip():
+        raise NodeValidationError("missing_wireguard_keys", "WireGuard requires private and public keys.")
+    options: dict[str, Any] = {
+        **wireguard_addresses((extra.get("ip") or extra.get("ipv4") or extra.get("address"), extra.get("ipv6"))),
+        **{name: wireguard_key(value) for name, value in keys.items() if value},
+    }
+    reserved = _parse_reserved_value(extra.get("reserved"))
+    if reserved:
+        options["reserved"] = reserved
+    amnezia = _amnezia_options(extra)
+    if amnezia:
+        options["amnezia-wg-option"] = amnezia
+    return options
+
+
+# The names the bundled core knows.
+VMESS_CIPHERS = frozenset({"auto", "none", "zero", "aes-128-cfb", "aes-128-gcm", "chacha20-poly1305"})
+SSR_CIPHERS = frozenset(
+    {
+        "none", "dummy", "rc4-md5", "chacha20", "chacha20-ietf", "xchacha20",
+        "aes-128-ctr", "aes-192-ctr", "aes-256-ctr", "aes-128-cfb", "aes-192-cfb", "aes-256-cfb",
+    }
+)
+SSR_PROTOCOLS = frozenset(
+    {"origin", "auth_sha1_v4", "auth_aes128_md5", "auth_aes128_sha1", "auth_chain_a", "auth_chain_b"}
+)
+SSR_OBFS = frozenset(
+    {"plain", "http_simple", "http_post", "random_head", "tls1.2_ticket_auth", "tls1.2_ticket_fastauth"}
+)
+
+
+def ssr_options(node: Node) -> dict[str, str]:
+    """Return a ShadowsocksR node's cipher, protocol and obfuscation for the core, or refuse the node."""
+    names = {
+        "cipher": node.method,
+        "protocol": node.extra.get("protocol") or "origin",
+        "obfs": node.extra.get("obfs") or node.plugin or "plain",
+    }
+    # Servers that also take plain clients add "_compatible"; to the client it is the same method.
+    options = {key: str(value or "").lower().removesuffix("_compatible") for key, value in names.items()}
+    if not (
+        options["cipher"] in SSR_CIPHERS and options["protocol"] in SSR_PROTOCOLS and options["obfs"] in SSR_OBFS
+    ):
+        raise NodeValidationError("unsupported_cipher", "The core does not support this ShadowsocksR method.")
+    return options
+
+
+# Options of the core's Shadowsocks plugins that are no text, although a link can only write text.
+_PLUGIN_SWITCHES = frozenset(
+    {
+        "tls", "skip-cert-verify", "v2ray-http-upgrade", "v2ray-http-upgrade-fast-open",
+        "force-tls12", "nocomp", "acknodelay",
+    }
+)
+_PLUGIN_NUMBERS = frozenset(
+    {
+        "version", "conn", "autoexpire", "scavengettl", "mtu", "ratelimit", "sndwnd", "rcvwnd", "datashard",
+        "parityshard", "dscp", "nodelay", "interval", "resend", "nc", "sockbuf", "smuxver", "smuxbuf", "framesize",
+        "streambuf", "keepalive",
+    }
+)
+# Options the core insists on, and what it takes there.
+_PLUGIN_NEEDS = {
+    "v2ray-plugin": {"mode": "websocket"},
+    "gost-plugin": {"mode": "websocket"},
+    "shadow-tls": {"host": ".+"},
+    "restls": {"host": ".+", "password": ".+", "version-hint": "tls1[23]"},
+    "jls": {"host": ".+", "username": ".+", "password": ".+"},
+}
+
+
+def shadowsocks_plugin(plugin: Any) -> tuple[str, dict[str, Any]]:
+    """Return a link's Shadowsocks plugin as the core's name and options, or refuse the node.
+
+    ``obfs-local;obfs=http`` names the plugin's program, the core has its own name for it. A
+    plugin the core does not know is passed on: the core ignores it.
+    """
+    program, *chunks = [chunk for chunk in str(plugin or "").split(";") if chunk] or [""]
+    name = next((known for known in ("obfs", "v2ray-plugin") if known in program), program)
+    options: dict[str, Any] = {"mode": "websocket"} if name in {"v2ray-plugin", "gost-plugin"} else {}
+    for chunk in chunks:
+        key, written, value = chunk.partition("=")
+        key = key.replace("_", "-")
+        key = {"obfs": "mode", "obfs-host": "host"}.get(key, key)
+        if key in _PLUGIN_SWITCHES:
+            options[key] = _truthy(value) if written else True
+        elif key == "mux":
+            # v2ray-plugin counts connections here, the core only knows on and off.
+            options[key] = value.lower() not in {"0", "false", "no", "off"}
+        elif not written or key in {"headers", "ech-opts"}:
+            continue
+        elif key in _PLUGIN_NUMBERS:
+            if is_core_number(value):
+                options[key] = value
+        elif key == "restls-script":
+            if re.fullmatch("(?:[0-9]{1,4}(?:[?~][0-9]{1,4})?(?:<[0-9]{1,4})?(?:,|$))+", value.replace(" ", "")):
+                options[key] = value
+        elif key == "alpn":
+            options[key] = _split_csv(value)
+        elif key == "fingerprint" and name == "restls":
+            options[key] = certificate_pin(value)
+        else:
+            options[key] = value.lower() if key == "mode" else value
+    if name == "obfs" and options.get("mode") not in {"http", "tls"}:
+        # "obfs=none": the server is plain Shadowsocks.
+        return "", {}
+    for key, pattern in _PLUGIN_NEEDS.get(name, {}).items():
+        if not re.fullmatch(pattern, options.get(key, ""), re.IGNORECASE):
+            raise NodeValidationError("invalid_node_uri", f"The Shadowsocks plugin has no usable {key}.")
+    return name, options
+
+
+def split_hysteria2_uri(uri: str) -> tuple[SplitResult, str, dict[str, Any]]:
+    """Return a Hysteria2 link with a single port, its credential and its options.
+
+    The credential is the whole userinfo, still percent-encoded: a server with user accounts
+    expects ``user:password``. The address may list ports to hop between
+    (``host:443,20000-30000``); as in Mihomo's converter, the first becomes the node's port and
+    the list its ``ports``. Some panels put the list in ``mport`` instead.
+
+    A pin that is no certificate fingerprint is refused: without it, ``insecure=1`` would trust
+    any certificate.
+    """
+    parsed = urlsplit(uri)
+    extra = _query_extra(parse_qs(parsed.query))
+    head, colon, ports = parsed.netloc.rpartition(":")
+    if colon and not ports.isdigit() and hop_ports(ports):
+        first_port = re.split("[,-]", ports)[0]
+        parsed = parsed._replace(netloc=f"{head}:{first_port}")
+        extra["ports"] = ports
+    elif not hop_ports(extra.get("ports")) and hop_ports(extra.get("mport")):
+        extra["ports"] = extra["mport"]
+    for key in ("fingerprint", "pinSHA256"):
+        if key in extra:
+            certificate_pin(extra[key])
+    userinfo = parsed.netloc.rpartition("@")[0]
+    return parsed, userinfo if userinfo.strip(":") else "", extra
+
+
 def extract_uris(text: str) -> list[str]:
     return list(dict.fromkeys(match.group(0) for match in URI_PATTERN.finditer(text or "")))
 
@@ -398,7 +734,7 @@ def _detect_structured_format(text: str) -> str | None:
     if stripped[0] in "[{":
         try:
             decoded = json.loads(stripped)
-        except (TypeError, ValueError, json.JSONDecodeError):
+        except (TypeError, ValueError, RecursionError):
             decoded = None
         if isinstance(decoded, dict):
             proxy_keys = {
@@ -420,8 +756,8 @@ def _detect_structured_format(text: str) -> str | None:
         ):
             return "json"
     yaml_markers = (
-        r"(?im)^\s*(?:proxies|proxy-groups|outbounds|inbounds|mixed-port|socks-port|redir-port|tproxy-port)\s*:",
-        r"(?im)^\s*-\s*(?:name|type|server|protocol)\s*:",
+        r"(?im)^[^\S\n]*(?:proxies|proxy-groups|outbounds|inbounds|mixed-port|socks-port|redir-port|tproxy-port)\s*:",
+        r"(?im)^[^\S\n]*-\s*(?:name|type|server|protocol)\s*:",
     )
     if any(re.search(pattern, stripped) for pattern in yaml_markers):
         return "yaml"
@@ -772,12 +1108,80 @@ def analyze_content_blob(
     """
 
     return _analyze_content_blob(
-        text,
+        _wireguard_files_as_links(str(text or "")),
         source=source,
         tier=tier,
         allow_ambiguous_http=False,
         deduplicate=True,
         cancel_event=None,
+    )
+
+
+def _wireguard_line(line: str) -> str:
+    """Return what a line of a WireGuard file says, without comments and spare spaces."""
+    content = " ".join(line.replace("\ufeff", "").partition("#")[0].split())
+    return "" if content.startswith(";") else content
+
+
+def _wireguard_links(file: list[dict[str, str]]) -> list[str]:
+    """Write a WireGuard file, its [Interface] and then each [Peer], as one link for each server."""
+    links = []
+    # A peer without an endpoint is a client. A file with nothing else gives one link, which is refused.
+    for peer in [peer for peer in file[1:] if peer.get("endpoint")] or file[:1]:
+        values = {**file[0], **peer}
+        server = ""
+        endpoint = re.fullmatch(r"\[?([\w.:-]+)\]?:([0-9]+)", values.get("endpoint", ""))
+        if endpoint:
+            host, port = endpoint.groups()
+            server = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        # AllowedIPs is no use here: the core sends everything to the node's one server.
+        options = {
+            "publickey": values.get("publickey"),
+            "presharedkey": values.get("presharedkey"),
+            "address": values.get("address"),
+            "mtu": values.get("mtu"),
+            # "off", or a range in AmneziaWG 3
+            "keepalive": re.sub("[^0-9].*", "", values.get("persistentkeepalive", "")),
+            "reserved": values.get("reserved", "").strip("[]"),
+            **amnezia_values(values),
+        }
+        query = urlencode({name: value for name, value in options.items() if value}, errors="replace", quote_via=quote)
+        private_key = quote(values.get("privatekey", ""), safe="", errors="replace")
+        links.append(f"wireguard://{private_key}@{server}?{query}")
+    return links
+
+
+def _wireguard_files_as_links(text: str) -> str:
+    """Put links in place of the WireGuard and AmneziaWG files in pasted text; all other lines stay."""
+    if not re.search(r"\[\s*(?:interface|peer)\s*\]", text, re.IGNORECASE):
+        return text
+    lines: list[str | list[dict[str, str]]] = []
+    file: list[dict[str, str]] = []
+    for line in text.splitlines():
+        content = _wireguard_line(line)
+        section = content.replace(" ", "").lower()
+        setting = re.fullmatch(r"([A-Za-z][\w-]*) ?= ?([^=].*)?", content)
+        if section in ("[interface]", "[peer]"):
+            if section == "[interface]" or not file:
+                # The comments above belong to the file.
+                while lines and isinstance(lines[-1], str) and not _wireguard_line(lines[-1]):
+                    lines.pop()
+                file = [{}]
+                lines.append(file)
+            if section == "[peer]":
+                file.append({})
+        elif file and setting and not _is_base64_token(content):
+            name, value = re.sub("[-_]", "", setting[1].lower()), setting[2] or ""
+            if name == "address" and name in file[-1]:
+                value = f"{file[-1][name]},{value}"
+            file[-1][name] = value
+        elif content or not file:
+            lines.append(line)
+            # After the servers something else begins here; any other line is a damaged one of the file.
+            if len(file) > 1 and ("://" in content or content.startswith("[") or _is_base64_token(content)):
+                file = []
+    return "\n".join(
+        line for item in lines for line in ([item] if isinstance(item, str) else _wireguard_links(item))
     )
 
 
@@ -1085,12 +1489,12 @@ def _validate_node_for_runtime(node: Node) -> None:
     protocol = str(node.protocol or "").strip().lower()
     if protocol in {"vless", "vmess"} and not str(node.uuid or "").strip():
         raise NodeValidationError("missing_uuid", f"{protocol.upper()} requires a UUID.")
-    if protocol == "vless" and str(node.security or "").strip().lower() == "reality":
-        if not str(node.extra.get("pbk") or "").strip() or not str(node.extra.get("sid") or "").strip():
-            raise NodeValidationError(
-                "missing_reality_keys",
-                "VLESS Reality requires a public key and short ID.",
-            )
+    if protocol == "vless":
+        if str(node.security or "").strip().lower() == "reality" and not str(node.extra.get("pbk") or "").strip():
+            raise NodeValidationError("missing_reality_keys", "VLESS Reality requires a public key.")
+        vless_encryption(node.encryption)
+    if protocol in {"vless", "vmess", "trojan"}:
+        reality_options(node)
     if protocol == "vmess":
         alter_id = node.extra.get("aid", node.extra.get("alterId", 0))
         try:
@@ -1130,8 +1534,11 @@ def _validate_node_for_runtime(node: Node) -> None:
                 params=credential_issue.params,
             )
         node.method = method
-    if protocol == "ssr" and (not str(node.method or "").strip() or not str(node.password or "").strip()):
-        raise NodeValidationError("missing_cipher_or_password", "ShadowsocksR requires a cipher and password.")
+        shadowsocks_plugin(node.plugin)
+    if protocol == "ssr":
+        if not str(node.method or "").strip() or not str(node.password or "").strip():
+            raise NodeValidationError("missing_cipher_or_password", "ShadowsocksR requires a cipher and password.")
+        ssr_options(node)
     if protocol == "hysteria2" and not str(node.password or "").strip():
         raise NodeValidationError("missing_password", "Hysteria2 requires a password.")
     if protocol == "anytls" and not str(node.password or "").strip():
@@ -1152,16 +1559,9 @@ def _validate_node_for_runtime(node: Node) -> None:
                 params={"has_username": bool(username), "has_password": bool(password)},
             )
     if protocol == "wireguard":
-        private_key = node.password or node.extra.get("private-key") or node.extra.get("private_key")
-        public_key = node.extra.get("public-key") or node.extra.get("public_key") or node.extra.get("peer-public-key")
-        if not str(private_key or "").strip() or not str(public_key or "").strip():
-            raise NodeValidationError("missing_wireguard_keys", "WireGuard requires private and public keys.")
-        local_address = node.extra.get("ip") or node.extra.get("ipv6") or node.extra.get("address")
-        if not str(local_address or "").strip():
-            raise NodeValidationError(
-                "missing_wireguard_address",
-                "WireGuard requires a local IP address.",
-            )
+        wireguard_options(node)
+    if protocol == "http" and node.tls and node.extra.get("fingerprint"):
+        certificate_pin(node.extra["fingerprint"])
 
 
 def _parse_vless(uri: str, source: str, tier: str) -> Node:
@@ -1215,10 +1615,24 @@ def _parse_trojan(uri: str, source: str, tier: str) -> Node:
     )
 
 
+def _vmess_text(value: Any) -> str:
+    """Return a VMess JSON value as text. The core refuses the whole configuration over a list or a switch."""
+    if isinstance(value, list):
+        value = value[0] if value else ""
+    return str(value) if value and isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
+
+
 def _parse_vmess(uri: str, source: str, tier: str) -> Node:
     payload = uri.split("://", 1)[1]
-    decoded = json.loads(_safe_b64decode(payload).decode("utf-8"))
-    address = decoded["add"]
+    text = _safe_b64decode(payload).decode("utf-8")
+    decoded = json.loads(text)
+    if "\\u" in text:
+        # A name cut in the middle of an emoji ends in half a character (\ud83c), which no file can hold.
+        decoded = json.loads(json.dumps(decoded, ensure_ascii=False).encode("utf-8", "ignore"))
+    for key in ("add", "id", "host", "path", "sni", "net", "ps", "scy"):
+        if key in decoded:
+            decoded[key] = _vmess_text(decoded[key])
+    address = decoded["add"].strip("[]")  # The core needs an IPv6 address without brackets.
     port = int(decoded["port"])
     tls_enabled = str(decoded.get("tls", "")).lower() in {"tls", "true", "1"}
     return Node(
@@ -1243,13 +1657,12 @@ def _parse_vmess(uri: str, source: str, tier: str) -> Node:
 
 
 def _parse_hysteria2(uri: str, source: str, tier: str) -> Node:
-    parsed = urlsplit(uri)
+    parsed, credential, extra = split_hysteria2_uri(uri)
     address = parsed.hostname or ""
     if not address:
         raise ValueError("missing host")
     query = parse_qs(parsed.query)
     remarks = unquote(parsed.fragment) if parsed.fragment else address
-    extra = _query_extra(query)
     if "insecure" in query:
         extra["skip-cert-verify"] = _truthy(_first(query, "insecure"))
     return Node(
@@ -1260,7 +1673,7 @@ def _parse_hysteria2(uri: str, source: str, tier: str) -> Node:
         port=int(parsed.port or 443),
         source=source,
         tier=tier,
-        password=unquote(parsed.username or _first(query, "password", "") or ""),
+        password=unquote(credential or _first(query, "password", "") or ""),
         sni=_first(query, "sni") or _first(query, "peer"),
         tls=True,
         remarks=remarks,
@@ -1356,20 +1769,23 @@ def _parse_reserved_value(value: Any) -> list[int] | None:
         raw = value
     else:
         raw = _split_csv(str(value))
+    # Mihomo and sing-box also write the three bytes in Base64, which "none" and "null" would be, too.
+    if len(raw) == 1 and re.fullmatch("(?!(?i:none|null))[A-Za-z0-9+/]{4}", str(raw[0])):
+        return list(base64.b64decode(str(raw[0])))
     result: list[int] = []
     for item in raw:
         try:
             result.append(int(str(item).strip()))
         except (TypeError, ValueError):
             return None
-    return result if len(result) == 3 else None
+    return result if len(result) == 3 and all(0 <= item <= 255 for item in result) else None
 
 
 def _parse_wireguard(uri: str, source: str, tier: str) -> Node:
     parsed = urlsplit(uri)
     address = parsed.hostname or ""
     if not address:
-        raise ValueError("missing host")
+        raise NodeValidationError("missing_wireguard_endpoint", "WireGuard requires the server's address and port.")
     if parsed.username:
         private_key = unquote(parsed.username)
     elif "@" in parsed.netloc:
@@ -1415,15 +1831,7 @@ def _parse_wireguard(uri: str, source: str, tier: str) -> Node:
             extra["persistent-keepalive"] = int(keepalive)
         except (TypeError, ValueError):
             pass
-    # AmneziaWG obfuscation params - transparently forward to Mihomo.
-    for key in ("jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4"):
-        value = _first(query, key)
-        if value is None:
-            continue
-        try:
-            extra[key] = int(value)
-        except (TypeError, ValueError):
-            extra[key] = value
+    extra.update(amnezia_values({key: items[0] for key, items in query.items()}))
     dns_raw = _first(query, "dns")
     if dns_raw:
         extra["dns"] = _split_csv(dns_raw) or [dns_raw]
@@ -1494,6 +1902,7 @@ def _parse_ss(uri: str, source: str, tier: str) -> Node:
     query = ""
     if "?" in payload:
         payload, query = payload.split("?", 1)
+    payload = unquote(payload)  # SIP002: a method and password outside Base64 are percent-encoded.
 
     if "@" not in payload:
         decoded_payload = _safe_b64decode(payload).decode("utf-8", errors="ignore")
@@ -1504,7 +1913,7 @@ def _parse_ss(uri: str, source: str, tier: str) -> Node:
             userinfo = _safe_b64decode(userinfo).decode("utf-8", errors="ignore")
 
     method, password = userinfo.split(":", 1)
-    address, port = hostinfo.rsplit(":", 1)
+    address, port = hostinfo.removesuffix("/").rsplit(":", 1)
     if address.startswith("[") and address.endswith("]"):
         address = address[1:-1]
     query_values = parse_qs(query)

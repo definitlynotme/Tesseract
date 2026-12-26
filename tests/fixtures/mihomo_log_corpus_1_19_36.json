@@ -1,5 +1,5 @@
 {
-  "catalog_version": "1.19.34",
+  "catalog_version": "1.19.36",
   "cases": [
     {
       "case_id": "mihomo_dns_resolve_failed",

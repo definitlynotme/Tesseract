@@ -632,6 +632,9 @@ class Tier3ValidationDomain:
             dict.fromkeys(str(item) for item in confirm_urls if str(item))
         )
         self._commit_node = commit_node
+        self._store_nodes: (
+            Callable[[list[tuple[Node, AdmissionIntent]]], None] | None
+        ) = None
         self._attempt_observer = attempt_observer
         self._terminal_observer = terminal_observer
         self._admission_observer = admission_observer
@@ -723,6 +726,7 @@ class Tier3ValidationDomain:
         self.committer = Tier3AdmissionCommitQueue(
             self._commit_intent,
             self._admission_result,
+            store_waiting=self._store_waiting_intents,
         )
         self.actor = Tier3ExpansionActor(
             self.refresh_epoch,
@@ -799,6 +803,8 @@ class Tier3ValidationDomain:
         admission_observer: Callable[[AdmissionResult], None] | None = None,
         generation_observer: Callable[[GenerationGone], None] | None = None,
         feedback_observer: Callable[[Tier3ValidationFeedbackEvent], None] | None = None,
+        store_nodes: Callable[[list[tuple[Node, AdmissionIntent]]], None]
+        | None = None,
     ) -> None:
         """Bind business callbacks after helper-only prewarm completes.
 
@@ -817,6 +823,7 @@ class Tier3ValidationDomain:
                 if self._callbacks_bound:
                     raise RuntimeError("validation callbacks are already bound")
                 self._commit_node = commit_node
+                self._store_nodes = store_nodes
                 self._terminal_observer = terminal_observer
                 self._attempt_observer = attempt_observer
                 self._admission_observer = admission_observer
@@ -2201,8 +2208,24 @@ class Tier3ValidationDomain:
             aggregate[terminal.kind.value] += 1
             self._terminal_samples.append(sample)
 
+    def _store_waiting_intents(self, intents: list[AdmissionIntent]) -> None:
+        store_nodes = self._store_nodes
+        if store_nodes is not None:
+            store_nodes([(self._intent_node(intent), intent) for intent in intents])
+
     def _commit_intent(self, intent: AdmissionIntent) -> AdmissionResult:
-        node = node_from_terminal(
+        commit_node = self._commit_node
+        if commit_node is None:
+            raise RuntimeError("validation callbacks are not bound")
+        return commit_node(
+            self._intent_node(intent),
+            _safe_json_dict(intent.report_json),
+            intent,
+        )
+
+    @staticmethod
+    def _intent_node(intent: AdmissionIntent) -> Node:
+        return node_from_terminal(
             ValidationTerminal(
                 refresh_epoch=intent.refresh_epoch,
                 candidate_digest=intent.candidate_digest,
@@ -2246,10 +2269,6 @@ class Tier3ValidationDomain:
                 ),
             )
         )
-        commit_node = self._commit_node
-        if commit_node is None:
-            raise RuntimeError("validation callbacks are not bound")
-        return commit_node(node, _safe_json_dict(intent.report_json), intent)
 
     def _admission_result(
         self,

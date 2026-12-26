@@ -77,6 +77,7 @@ SECRET_RECORDS = MappingProxyType({
     "send_key": SecretField("secret"),
     "private_key": SecretField("private_key", True),
     "preshared_key": SecretField("private_key", True),
+    "header_protection_key": SecretField("private_key", True),
     "uuid": SecretField("uuid", True),
     "authorization": SecretField("authorization", True),
     "cookie": SecretField("secret", True),

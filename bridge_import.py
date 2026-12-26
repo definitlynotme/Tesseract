@@ -520,9 +520,15 @@ def _field_value(value: Any, rule: _FieldRule) -> str | None:
 class _Draft:
     protocol: str
     values: dict[str, str]
+    index: int | None = None
+
+    def field_name(self, key: str) -> str:
+        """The field as the page finds it: the protocols of a chain share the name and the server."""
+        return key if self.index is None or key in {"name", "server"} else f"chain.{self.index}.fields.{key}"
 
 
 def _parse_draft(item: Any, *, allowed: Iterable[str], index: int | None = None) -> _Draft:
+    from structured_import_validation import server_host
     where = "manual" if index is None else f"chain.{index}"
     if not isinstance(item, Mapping) or set(item) - {"protocol", "fields"}:
         raise _reject("validation", "draft_invalid", field=where)
@@ -533,15 +539,17 @@ def _parse_draft(item: Any, *, allowed: Iterable[str], index: int | None = None)
     raw_fields = item.get("fields", {})
     if not isinstance(raw_fields, Mapping):
         raise _reject("validation", "draft_invalid", field=f"{where}.fields")
-    values: dict[str, str] = {}
+    draft = _Draft(protocol, {}, index)
     for key, raw in raw_fields.items():
         if not isinstance(key, str) or key not in forms[protocol]:
             raise _reject("validation", "field_unknown", field=f"{where}.fields")
         text = _field_value(raw, forms[protocol][key])
+        if text and key == "server":
+            text = server_host(text)
         if text is None:
-            raise _reject("validation", "field_invalid", field=key)
-        values[key] = text
-    return _Draft(protocol, values)
+            raise _reject("validation", "field_invalid", field=draft.field_name(key))
+        draft.values[key] = text
+    return draft
 
 
 def _reader(draft: _Draft, shared: Mapping[str, str] | None = None) -> Callable[..., str]:
@@ -556,18 +564,22 @@ def _reader(draft: _Draft, shared: Mapping[str, str] | None = None) -> Callable[
 
 def _validate_draft(draft: _Draft, read: Callable[..., str]) -> None:
     from shadowsocks_capabilities import DEFAULT_SHADOWSOCKS_CIPHER, validate_shadowsocks_credential
-    from structured_import_validation import first_invalid_port_value, structured_required_fields
+    from structured_import_validation import (first_damaged_field, first_invalid_port_value,
+                                              structured_required_fields)
     field_value = lambda _protocol, key: read(key)  # noqa: E731
     for key in sorted(structured_required_fields([draft.protocol], field_value=field_value)):
         if not read(key):
-            raise _reject("validation", "field_required", field=key)
+            raise _reject("validation", "field_required", field=draft.field_name(key))
     if first_invalid_port_value([("port", read("port"))]) is not None:
-        raise _reject("validation", "port_invalid", field="port")
+        raise _reject("validation", "port_invalid", field=draft.field_name("port"))
     if draft.protocol == "ss":
         issue = validate_shadowsocks_credential(read("method") or DEFAULT_SHADOWSOCKS_CIPHER, read("password"))
         if issue is not None:
             field = "method" if issue.code == "unsupported_cipher" else "password"
-            raise _reject("validation", _reason(issue.code, "ss_credential_invalid"), field=field)
+            raise _reject("validation", _reason(issue.code, "ss_credential_invalid"), field=draft.field_name(field))
+    damaged = first_damaged_field(draft.protocol, field_value)
+    if damaged is not None:
+        raise _reject("validation", "field_invalid", field=draft.field_name(damaged))
 
 
 def _secret_field_values(draft: _Draft) -> list[str]:

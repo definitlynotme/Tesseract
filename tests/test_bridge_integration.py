@@ -101,6 +101,23 @@ def isolated_env(directory):
     return env
 
 
+class PipeReader(threading.Thread):
+    """Reads one output pipe of the child to its end and keeps what it said.
+
+    A Windows pipe holds 4096 bytes, about what the sidecar logs in one of these
+    tests: with nobody reading, one more line blocks the sidecar inside its own
+    logging and the frame the test waits for never comes."""
+    def __init__(self, name, stream):
+        super().__init__(name=name, daemon=True)
+        self.stream, self.data = stream, bytearray()
+        self.start()
+
+    def run(self):
+        with self.stream:
+            while chunk := self.stream.read1(65536):
+                self.data += chunk
+
+
 class Shell:
     def __init__(self, env, entry_code=None):
         self.frames = []
@@ -122,6 +139,8 @@ class Shell:
         self.process = subprocess.Popen([sys._base_executable, "-B", *entry,
             "--ipc-handle", str(client), "--shell-pid", str(os.getpid())], env=env, cwd=ROOT,
             startupinfo=startup, close_fds=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.readers = [PipeReader(f"sidecar {self.process.pid} {name}", getattr(self.process, name))
+                        for name in ("stdout", "stderr")]
         bt._immediate.CloseHandle(client)
         self.transport = bt.PipeTransport(server, os.getpid())
         self.epoch = None
@@ -194,8 +213,10 @@ class Shell:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=5)
-        for stream in (self.process.stdout, self.process.stderr):
-            stream.close()
+        for reader in self.readers:
+            reader.join(timeout=5)
+            if reader.data:     # pytest shows this only for a test that failed
+                print(f"--- {reader.name}\n" + reader.data.decode("ascii", "backslashreplace"))
 
 
 def events(frame):

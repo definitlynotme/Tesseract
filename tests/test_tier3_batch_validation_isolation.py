@@ -191,15 +191,16 @@ def test_a_generation_that_failed_to_load_refuses_to_probe(tmp_path):
             poison = [
                 parse_node_uri(
                     "vless://11111111-1111-4111-8111-11111111111"
-                    f"{index}@127.0.0.1:443?encryption=none&security=reality"
-                    "&sni=example.com&fp=chrome"
-                    "&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA"
-                    f"&sid=ZZZ{index}&type=tcp#poison-{index}",
+                    f"{index}@127.0.0.1:443?encryption=none&security=tls"
+                    f"&sni=example.com&fp=chrome&type=ws#poison-{index}",
                     source="isolation", tier="tier3",
                 )
                 for index in range(2)
             ]
             assert all(node is not None for node in poison)
+            for node in poison:
+                # No link can say this: the parser and the formatter keep out what Mihomo cannot read.
+                node.path = ["/"]
             helper.send("load_batch_generation", {
                 "nodes": [node.to_dict() for node in poison],
                 "candidate_digests": [

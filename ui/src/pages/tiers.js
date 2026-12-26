@@ -2755,7 +2755,8 @@ import * as P from '../rt/project_tiers.js';
       setTimeout(() => { const rect = sh.el.getBoundingClientRect(); if (st.manual) st.manual.clear(); sh.close(); afterImport(st.t, before, res, rect); }, 260);
     }, err => {
       if (importSavedFail(st, sh, before, err)) return;
-      const d = P.detailError(err); if (d && d.field) m.fieldError(d.field, errText(d));
+      const d = P.detailError(err);
+      if (d && d.field) m.fieldError(d.field, d.field === 'server' && d.reason_code === 'field_invalid' ? L('tiers.form.host.invalid') : errText(d));
     });
   }
 

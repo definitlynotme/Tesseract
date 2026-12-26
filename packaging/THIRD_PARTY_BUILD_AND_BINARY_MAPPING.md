@@ -4,16 +4,16 @@ This document identifies the source materials and corresponding binaries used
 in the Tesseract Windows package. The per-file software inventory is provided
 separately in `sbom.cdx.json`.
 
-## Mihomo 1.19.34
+## Mihomo 1.19.36
 
-- Source: upstream tag `v1.19.34`, included as
-  `sources/mihomo-1.19.34/mihomo-v1.19.34-source.zip`.
+- Source: upstream tag `v1.19.36`, included as
+  `sources/mihomo-1.19.36/mihomo-v1.19.36-source.zip`.
 - Source archive SHA-256:
-  `ecc4755c1fcb1826e883fe670d41dc5a214d734ffbe8b44b96fa84283c4a94d4`.
+  `fad45cd58fb5f1633daada332d7441a2f8235f7ae0183261ca80acadd2297f1c`.
 - Upstream Windows amd64 v1 archive SHA-256:
-  `703e325bfeee582f874b06d054eaae55ab7c194645d1835411685aafa85da5ea`.
+  `a8d1ed596cf647bcc6075a4b277c75b5a11335e4c8d894efc3d663c412f99da1`.
 - Distributed `mihomo.exe` SHA-256:
-  `513ec525d782e29e00dd92b25f25623b3811a9b2fc5c51d95e1190bcc7fa0d3c`.
+  `2f36ba5c4168001334f949a3017a6baed7a31dafe106a0d5ac3f492eb1cebcad`.
 - Package path: `_internal/bin/mihomo.exe`.
 - License: GPL-3.0-only; the GPL v3 text is included at
   `LICENSES/GPL-3.0-only.txt`.
@@ -25,9 +25,9 @@ identical to that upstream binary.
 
 Upstream references:
 
-- <https://github.com/MetaCubeX/mihomo/tree/v1.19.34>
-- <https://github.com/MetaCubeX/mihomo/blob/v1.19.34/README.md>
-- <https://github.com/MetaCubeX/mihomo/blob/v1.19.34/go.mod>
+- <https://github.com/MetaCubeX/mihomo/tree/v1.19.36>
+- <https://github.com/MetaCubeX/mihomo/blob/v1.19.36/README.md>
+- <https://github.com/MetaCubeX/mihomo/blob/v1.19.36/go.mod>
 
 ## WinTun 0.14.1
 

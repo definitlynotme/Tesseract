@@ -240,6 +240,7 @@ from tier3_refresh_types import (
     Tier3StreamedBatchOutcome,
     Tier3StreamedTcpObservation,
     Tier3SourceCollectionResult,
+    Tier3StoredAdmission,
 )
 from tier3_validation_domain import (
     TIER3_VALIDATION_CONTRACT_HASH,
@@ -283,6 +284,7 @@ from tier3_pool_retention import (
     tier3_pool_nodes_after_validation,
 )
 from tier3_level_policy import tier3_level_after_refresh
+from tier3_admission_commit_queue import IntentKey, admission_intent_key
 from tier3_collection_settings import (
     collection_settings,
     tier3_collection_settings,
@@ -1968,6 +1970,9 @@ class ProxyTierManager:
         self.testing_config = dict(testing_block(config))
         self.validation_mode = str(self.testing_config.get("validation_mode", "optional")).lower()
         self.runtime_nodes: dict[str, list[Node]] = {tier_id: [] for tier_id in DISPLAY_TIER_IDS}
+        # Per layer, the nodes an automatic refresh replaced, until its round has
+        # checked the fetched ones (_hold_display_counts_locked).
+        self._display_count_holds: dict[str, list[Node]] = {}
         self.last_check_monotonic: dict[str, float] = {tier_id: 0.0 for tier_id in DISPLAY_TIER_IDS}
         self.last_urgent_check_monotonic: dict[str, float] = {tier_id: 0.0 for tier_id in DISPLAY_TIER_IDS}
         # Gateway checks (gateway_check.py): the runtime injects the chain
@@ -4586,101 +4591,113 @@ class ProxyTierManager:
             committed=False,
         )
 
-    def _commit_tier3_validated_node_fast(
+    def _store_tier3_admissions(
         self,
-        node: Node,
-        merged_report: CollectionReport,
+        admitted: list[Node],
         *,
-        startup_mode: bool,
         max_pool_size: int,
         refresh_epoch: int | None = None,
         cancel_event: threading.Event | None = None,
-    ) -> Tier3RefreshCommitOutcome:
-        """Durably merge one full-validated node before publishing pool state."""
+    ) -> list[Tier3StoredAdmission]:
+        """Merge full-validated nodes into the pool with one durable write.
 
-        if not self._tier3_business_side_effects_allowed(
-            refresh_epoch=refresh_epoch,
-            cancel_event=cancel_event,
-        ):
-            return self._discarded_tier3_commit_outcome()
-        effective_startup_mode = self._tier3_effective_startup_mode(startup_mode)
-        source_count = max(0, int(self.tier3_source_count or 0))
-        persisted_report: dict[str, Any] | None = None
-        with self.tier3_commit_lock:
-            if not self._tier3_business_side_effects_allowed(
+        The pool, its revisions and the snapshot end up as if each node had
+        been written alone, in order.  Memory changes only after the write:
+        when that fails, or a stop or a newer generation gets in first, the
+        pool stays as it was and nothing is returned.
+        """
+
+        def allowed() -> bool:
+            return self._tier3_business_side_effects_allowed(
                 refresh_epoch=refresh_epoch,
                 cancel_event=cancel_event,
-            ):
-                return self._discarded_tier3_commit_outcome()
+            )
+
+        started_ns = time.monotonic_ns()
+        if not allowed():
+            return []
+        source_count = max(0, int(self.tier3_source_count or 0))
+        stored: list[Tier3StoredAdmission] = []
+        with self.tier3_commit_lock:
+            if not allowed():
+                return []
             with self.lock:
-                if not self._tier3_business_side_effects_allowed(
-                    refresh_epoch=refresh_epoch,
-                    cancel_event=cancel_event,
-                ):
-                    current_nodes = list(self.runtime_nodes["tier3"])
-                    return Tier3RefreshCommitOutcome(
-                        nodes=current_nodes,
-                        alive_count=self._tier3_auto_pool_healthy_count(
-                            current_nodes
-                        ),
-                        committed=False,
-                    )
-                current_nodes = list(self.runtime_nodes["tier3"])
-                # Pool revision is the durable admission sequence.  Stamp it
-                # before the candidate is cloned into the validated pool so
-                # Core export ordering can remain append-only across restarts,
-                # independently of the manager's health/latency display sort.
-                anticipated_revision = int(self.tier3_pool_revision) + 1
-                node.extra["tier3_admission_pool_revision"] = anticipated_revision
-                validated_pool = self._tier3_external_admission_pool(
-                    [node],
-                    {"streaming": True},
-                    current_nodes,
-                    max_pool_size=max_pool_size,
-                )
-                nodes = list(validated_pool.nodes)
-                changed = (
-                    self._tier3_pool_change_signature(nodes)
-                    != self._tier3_pool_change_signature(current_nodes)
-                )
+                if not allowed():
+                    return []
+                pool = list(self.runtime_nodes["tier3"])
+                signature = self._tier3_pool_change_signature(pool)
+                auto_signature = self._tier3_auto_pool_change_signature(pool)
+                counts = self._tier3_auto_pool_count_snapshot_locked(pool)
+                ledger = self.tier3_pool_mutation_ledger[-32:]
                 collected_at = utc_now_iso()
-                if changed:
-                    before = self._tier3_auto_pool_count_snapshot_locked(current_nodes)
-                    anticipated_event = {
-                        "revision": anticipated_revision,
-                        "actor": "admission",
-                        "reason": "full validation pass",
-                        "before_healthy": before.healthy,
-                        "before_total": before.total,
-                        "after_healthy": self._tier3_auto_pool_healthy_count(nodes),
-                        "after_total": self._tier3_auto_pool_total_count(nodes),
-                        "identity_hash": runtime_identity_hash(
-                            self._node_identity(node)
-                        ),
-                        "recorded_at": collected_at,
-                    }
+                steps: list[tuple[str, list[Node], bool, bool]] = []
+                events: list[dict[str, Any]] = []
+                for node in admitted:
+                    # Pool revision is the durable admission sequence.  Stamp it
+                    # before the candidate is cloned into the validated pool so
+                    # Core export ordering can remain append-only across restarts,
+                    # independently of the manager's health/latency display sort.
+                    anticipated_revision = counts.revision + 1
+                    node.extra["tier3_admission_pool_revision"] = anticipated_revision
+                    validated_pool = self._tier3_external_admission_pool(
+                        [node],
+                        {"streaming": True},
+                        pool,
+                        max_pool_size=max_pool_size,
+                    )
+                    nodes = list(validated_pool.nodes)
+                    identity = self._node_identity(node)
+                    existed = any(row[0] == identity for row in signature)
+                    signature_before = signature
+                    signature = self._tier3_pool_change_signature(nodes)
+                    changed = signature != signature_before
+                    if changed:
+                        pool = nodes
+                        after = Tier3AutoPoolCountSnapshot(
+                            revision=anticipated_revision,
+                            healthy=self._tier3_auto_pool_healthy_count(nodes),
+                            total=self._tier3_auto_pool_total_count(nodes),
+                        )
+                        events = [
+                            *ledger,
+                            {
+                                "revision": anticipated_revision,
+                                "actor": "admission",
+                                "reason": "full validation pass",
+                                "before_healthy": counts.healthy,
+                                "before_total": counts.total,
+                                "after_healthy": after.healthy,
+                                "after_total": after.total,
+                                "identity_hash": runtime_identity_hash(identity),
+                                "recorded_at": collected_at,
+                            },
+                        ]
+                        auto_signature_before = auto_signature
+                        auto_signature = self._tier3_auto_pool_change_signature(nodes)
+                        if auto_signature != auto_signature_before:
+                            # A change to the user's own nodes alone leaves the
+                            # revision to the next node.
+                            counts, ledger = after, events
+                    steps.append((identity, pool, existed, changed))
+                if events:
                     collection_report = dict(self.tier3_last_collection_report or {})
                     anticipated_report_revision = int(self.tier3_report_revision) + 1
                     collection_report.update(
                         {
                             "report_revision": anticipated_report_revision,
                             "runtime_generation": int(self.runtime_generation),
-                            "pool_revision": anticipated_revision,
-                            "pool_healthy_count": anticipated_event["after_healthy"],
-                            "pool_total_count": anticipated_event["after_total"],
+                            "pool_revision": events[-1]["revision"],
+                            "pool_healthy_count": events[-1]["after_healthy"],
+                            "pool_total_count": events[-1]["after_total"],
                             "source_stream_committed_alive_count": (
-                                anticipated_event["after_healthy"]
+                                events[-1]["after_healthy"]
                             ),
                             "source_stream_committed_total_count": (
-                                anticipated_event["after_total"]
+                                events[-1]["after_total"]
                             ),
-                            "pool_last_mutation": dict(anticipated_event),
+                            "pool_last_mutation": dict(events[-1]),
                             "pool_mutation_ledger": [
-                                *[
-                                    dict(item)
-                                    for item in self.tier3_pool_mutation_ledger[-31:]
-                                ],
-                                dict(anticipated_event),
+                                dict(item) for item in events[-32:]
                             ],
                             "source_count": source_count,
                             "configured_source_count": source_count,
@@ -4688,7 +4705,7 @@ class ProxyTierManager:
                     )
                     snapshot = PoolSnapshot(
                         generated_at=collected_at,
-                        nodes=self._tier3_auto_pool_nodes_for_display(nodes),
+                        nodes=self._tier3_auto_pool_nodes_for_display(pool),
                         metadata=tier3_snapshot_metadata(
                             source_count=source_count,
                             last_collection_at=collected_at,
@@ -4704,17 +4721,8 @@ class ProxyTierManager:
                     )
                     # Atomic persistence is the transaction boundary. A failed
                     # write leaves the in-memory pool revision unchanged.
-                    if not self._tier3_business_side_effects_allowed(
-                        refresh_epoch=refresh_epoch,
-                        cancel_event=cancel_event,
-                    ):
-                        return Tier3RefreshCommitOutcome(
-                            nodes=current_nodes,
-                            alive_count=self._tier3_auto_pool_healthy_count(
-                                current_nodes
-                            ),
-                            committed=False,
-                        )
+                    if not allowed():
+                        return []
                     snapshot_saved = save_snapshot(
                         snapshot,
                         self.tier3_nodes_file,
@@ -4725,38 +4733,40 @@ class ProxyTierManager:
                         ),
                     )
                     if not snapshot_saved:
-                        return Tier3RefreshCommitOutcome(
-                            nodes=current_nodes,
-                            alive_count=self._tier3_auto_pool_healthy_count(
-                                current_nodes
-                            ),
-                            committed=False,
-                        )
-                    with self._tier3_active_stream_lock:
-                        if not self._tier3_business_side_effects_allowed_locked(
-                            refresh_epoch=refresh_epoch,
-                            cancel_event=cancel_event,
-                        ):
-                            return Tier3RefreshCommitOutcome(
-                                nodes=current_nodes,
-                                alive_count=self._tier3_auto_pool_healthy_count(
-                                    current_nodes
-                                ),
-                                committed=False,
-                            )
-                        if not self._replace_tier3_pool_locked(
+                        return []
+                with self._tier3_active_stream_lock:
+                    if events and not self._tier3_business_side_effects_allowed_locked(
+                        refresh_epoch=refresh_epoch,
+                        cancel_event=cancel_event,
+                    ):
+                        return []
+                    health_revision = self._tier3_runtime_health_revision
+                    for identity, nodes, existed, changed in steps:
+                        before = self._tier3_auto_pool_count_snapshot_locked()
+                        if changed and not self._replace_tier3_pool_locked(
                             nodes,
                             actor="admission",
                             reason="full validation pass",
-                            identity=self._node_identity(node),
+                            identity=identity,
                         ):
-                            return Tier3RefreshCommitOutcome(
-                                nodes=current_nodes,
-                                alive_count=self._tier3_auto_pool_healthy_count(
-                                    current_nodes
+                            # Every later step builds on this refused pool.
+                            break
+                        published_ns = time.monotonic_ns()
+                        stored.append(
+                            Tier3StoredAdmission(
+                                nodes=nodes,
+                                before=before,
+                                after=self._tier3_auto_pool_count_snapshot_locked(),
+                                identity_existed_before=existed,
+                                changed=bool(events),
+                                collected_at=collected_at,
+                                published_monotonic_ns=published_ns,
+                                elapsed_ms=int(
+                                    round((published_ns - started_ns) / 1_000_000)
                                 ),
-                                committed=False,
                             )
+                        )
+                    if events and stored:
                         self.tier3_last_collection_at = collected_at
                         self.tier3_report_revision = max(
                             int(self.tier3_report_revision),
@@ -4765,22 +4775,62 @@ class ProxyTierManager:
                         self.tier3_last_collection_report = dict(
                             collection_report
                         )
-                        persisted_report = dict(collection_report)
+                        if self._tier3_runtime_health_revision != health_revision:
+                            # A node pushed out of the pool took its incident along.
+                            self._refresh_runtime_health_report_locked()
                         self.tier3_source_count = max(0, int(source_count or 0))
                         self._mark_check("tier3")
                         self.last_collect_tier3 = self.last_check_monotonic["tier3"]
-                else:
-                    nodes = current_nodes
 
-        if persisted_report is not None:
-            self._queue_tier3_source_state_persist(persisted_report)
+        if events and stored:
+            self._queue_tier3_source_state_persist(collection_report)
+        if allowed():
+            self._queue_tier3_observation_facts(
+                [
+                    Tier3ObservationFact(
+                        node=node,
+                        kind=Tier3ObservationKind.MIXED_PORT_PASS,
+                    )
+                    for node in admitted[:len(stored)]
+                ]
+            )
+        return stored
+
+    def _commit_tier3_validated_node_fast(
+        self,
+        node: Node,
+        merged_report: CollectionReport,
+        *,
+        startup_mode: bool,
+        max_pool_size: int,
+        refresh_epoch: int | None = None,
+        cancel_event: threading.Event | None = None,
+        stored: Tier3StoredAdmission | None = None,
+    ) -> Tier3RefreshCommitOutcome:
+        """Durably merge one full-validated node before publishing pool state.
+
+        ``stored`` says that a write shared with other nodes has done that
+        already.  Only the follow-up work is left then.
+        """
+
+        effective_startup_mode = self._tier3_effective_startup_mode(startup_mode)
+        if stored is None:
+            written = self._store_tier3_admissions(
+                [node],
+                max_pool_size=max_pool_size,
+                refresh_epoch=refresh_epoch,
+                cancel_event=cancel_event,
+            )
+            if not written:
+                return self._discarded_tier3_commit_outcome()
+            stored = written[0]
 
         # Once durable storage and the pool CAS have committed, cancellation
         # may suppress follow-up work but cannot turn the transaction into a
         # rejection. Its feedback owner must still release/attribute the PASS.
         committed_outcome = Tier3RefreshCommitOutcome(
-            nodes=nodes,
-            alive_count=self._tier3_auto_pool_healthy_count(nodes),
+            nodes=stored.nodes,
+            alive_count=self._tier3_auto_pool_healthy_count(stored.nodes),
             committed=True,
         )
         if not self._tier3_business_side_effects_allowed(
@@ -4791,23 +4841,15 @@ class ProxyTierManager:
         alive_count = committed_outcome.alive_count
         if effective_startup_mode and alive_count >= self._tier3_min_alive_nodes():
             self.mark_tier3_startup_gate_reached()
-        self._queue_tier3_observation_facts(
-            [
-                Tier3ObservationFact(
-                    node=node.clone(),
-                    kind=Tier3ObservationKind.MIXED_PORT_PASS,
-                )
-            ]
-        )
         self._queue_tier3_commit_side_effects(
-            nodes=nodes,
+            nodes=stored.nodes,
             observed_nodes=[],
-            source_count=source_count,
-            collected_at=collected_at if changed else utc_now_iso(),
+            source_count=max(0, int(self.tier3_source_count or 0)),
+            collected_at=stored.collected_at,
             startup_mode=effective_startup_mode,
             alive_count=alive_count,
-            changed=changed,
-            snapshot_persisted=changed,
+            changed=stored.changed,
+            snapshot_persisted=stored.changed,
             metadata={
                 "admission_identity": self._node_identity(node),
                 "pool_commit_durable_before_publish": True,
@@ -5533,10 +5575,18 @@ class ProxyTierManager:
         changed: bool,
         snapshot_persisted: bool = False,
         refresh_report_snapshot: bool = False,
+        notify_now: bool = False,
         metadata: dict[str, Any] | None = None,
         refresh_epoch: int | None = None,
         cancel_event: threading.Event | None = None,
     ) -> None:
+        """Coalesce the work that follows a pool commit.
+
+        ``notify_now`` ends the coalescing window at once.  It is for the
+        admission that brings the pool to its floor: a deferred Core start
+        waits for exactly this notice.
+        """
+
         if not self._tier3_business_side_effects_allowed(
             refresh_epoch=refresh_epoch,
             cancel_event=cancel_event,
@@ -5552,6 +5602,7 @@ class ProxyTierManager:
             "changed": bool(changed),
             "snapshot_persisted": bool(snapshot_persisted),
             "refresh_report_snapshot": bool(refresh_report_snapshot),
+            "notify_now": bool(notify_now),
             "metadata": dict(metadata or {}),
             "queued_at": time.monotonic(),
             "refresh_epoch": refresh_epoch,
@@ -5574,6 +5625,9 @@ class ProxyTierManager:
                     payload["refresh_report_snapshot"]
                     or previous.get("refresh_report_snapshot")
                 )
+                payload["notify_now"] = bool(
+                    payload["notify_now"] or previous.get("notify_now")
+                )
                 payload["observed_nodes"] = self._dedupe_runtime_nodes(
                     [
                         *(previous.get("observed_nodes") or []),
@@ -5587,6 +5641,8 @@ class ProxyTierManager:
                     payload["metadata"] = merged_metadata
                 payload["coalesced_count"] = int(previous.get("coalesced_count", 1) or 1) + 1
             self._tier3_commit_side_effect_pending = payload
+            if payload["notify_now"]:
+                self._tier3_commit_side_effect_flush.set()
             if self._tier3_commit_side_effect_worker_running:
                 return
             self._tier3_commit_side_effect_worker_running = True
@@ -5620,6 +5676,36 @@ class ProxyTierManager:
                     observed_nodes = list(payload.get("observed_nodes") or [])
                     source_count = int(payload.get("source_count", 0) or 0)
                     collected_at = str(payload.get("collected_at") or utc_now_iso())
+
+                    def notify_runtime() -> None:
+                        if not payload.get("changed"):
+                            return
+                        metadata = dict(payload.get("metadata") or {})
+                        metadata["snapshot_save_elapsed_ms"] = int(
+                            round((time.monotonic() - snapshot_started) * 1000)
+                        )
+                        metadata["commit_side_effect_deferred"] = True
+                        metadata["commit_side_effect_queue_lag_ms"] = int(
+                            round(max(0.0, snapshot_started - float(payload.get("queued_at") or snapshot_started)) * 1000)
+                        )
+                        metadata["runtime_reload_coalesced_count"] = int(
+                            payload.get("coalesced_count", 1) or 1
+                        )
+                        self._notify_tier3_pool_committed(
+                            nodes,
+                            startup_mode=bool(payload.get("startup_mode")),
+                            alive_count=int(payload.get("alive_count", 0) or 0),
+                            metadata=metadata,
+                            refresh_epoch=refresh_epoch,
+                            cancel_event=cancel_event,
+                        )
+
+                    # An admission is on disk before it is queued here, so the
+                    # runtime hears of it first.  Nothing waits for the report
+                    # rewrite below.
+                    already_durable = bool(payload.get("snapshot_persisted"))
+                    if already_durable:
+                        notify_runtime()
                     if (
                         observed_nodes
                         and self._tier3_business_side_effects_allowed(
@@ -5657,7 +5743,7 @@ class ProxyTierManager:
                                     cancel_event=cancel_event,
                                 )
                     elif (
-                        not payload.get("snapshot_persisted")
+                        not already_durable
                         and self._tier3_business_side_effects_allowed(
                             refresh_epoch=refresh_epoch,
                             cancel_event=cancel_event,
@@ -5677,33 +5763,8 @@ class ProxyTierManager:
                                 refresh_epoch=refresh_epoch,
                                 cancel_event=cancel_event,
                             )
-                    snapshot_elapsed_ms = int(
-                        round((time.monotonic() - snapshot_started) * 1000)
-                    )
-                    metadata = dict(payload.get("metadata") or {})
-                    metadata["snapshot_save_elapsed_ms"] = snapshot_elapsed_ms
-                    metadata["commit_side_effect_deferred"] = True
-                    metadata["commit_side_effect_queue_lag_ms"] = int(
-                        round(max(0.0, snapshot_started - float(payload.get("queued_at") or snapshot_started)) * 1000)
-                    )
-                    metadata["runtime_reload_coalesced_count"] = int(
-                        payload.get("coalesced_count", 1) or 1
-                    )
-                    if (
-                        payload.get("changed")
-                        and self._tier3_business_side_effects_allowed(
-                            refresh_epoch=refresh_epoch,
-                            cancel_event=cancel_event,
-                        )
-                    ):
-                        self._notify_tier3_pool_committed(
-                            nodes,
-                            startup_mode=bool(payload.get("startup_mode")),
-                            alive_count=int(payload.get("alive_count", 0) or 0),
-                            metadata=metadata,
-                            refresh_epoch=refresh_epoch,
-                            cancel_event=cancel_event,
-                        )
+                    if not already_durable:
+                        notify_runtime()
                 except Exception:
                     log_raw_diagnostic(self.logger, "warning",
                         "Bastion Layer deferred pool commit side effects failed",
@@ -14870,6 +14931,30 @@ class ProxyTierManager:
                 return []
             return tested
 
+    def _hold_display_counts_locked(self, tier_id: str) -> None:
+        """Keep a layer's displayed counts while a refresh replaces its nodes.
+
+        A refresh publishes the fetched nodes before its round checks them, so
+        until then the layer has nothing usable although nothing failed.
+        compact_tiers_count_status counts the replaced nodes meanwhile.  This
+        is display only: state, kill switch and Core export keep reading
+        runtime_nodes.  A layer without a usable node has nothing to keep.
+        """
+
+        replaced = self.runtime_nodes[tier_id]
+        if count_healthy_nodes(replaced):
+            self._display_count_holds[tier_id] = replaced
+
+    @contextmanager
+    def _display_count_hold_scope(self, tier_id: str):
+        """End a layer's hold with its check round, however the round ends."""
+
+        try:
+            yield
+        finally:
+            with self.lock:
+                getattr(self, "_display_count_holds", {}).pop(tier_id, None)
+
     def refresh_tier2_remote(self) -> bool:
         urls = self._tier2_subscription_urls()
         if urls:
@@ -14892,6 +14977,7 @@ class ProxyTierManager:
                 with self._tier3_active_stream_lock:
                     if self._manager_stop_requested():
                         return False
+                    self._hold_display_counts_locked("tier2")
                     self.runtime_nodes["tier2"] = self._load_tier2_nodes(nodes)
                     self._clear_subscription_source_check_evidence("tier2")
             try:
@@ -14916,7 +15002,7 @@ class ProxyTierManager:
                 self._clear_subscription_source_check_evidence("tier2")
                 self._mark_check("tier2")
             return []
-        with self.operation_lock:
+        with self.operation_lock, self._display_count_hold_scope("tier2"):
             if self._manager_stop_requested():
                 return list(self.runtime_nodes["tier2"])
             if force_remote_refresh:
@@ -19190,6 +19276,7 @@ class ProxyTierManager:
                             elif skipped_reason == "manager_closed_after_pass":
                                 sampling_diagnosis = "manager_closed"
                             elif skipped_reason in {
+                                "commit_failed",
                                 "refresh_cancelled",
                                 "stale_admission_generation",
                                 "duplicate_terminal",
@@ -25059,24 +25146,32 @@ class ProxyTierManager:
                     authority = task["admission_authority"]
                     dispatch_context = task.get("dispatch_context")
                     queued_at = float(task.get("queued_at") or time.monotonic())
+                    # Set when a write shared with other nodes has already put
+                    # this one into the pool.  A stop or a lost authority since
+                    # then cannot take that back.
+                    stored: Tier3StoredAdmission | None = task.get("stored")
                     identity = self._node_identity(node)
                     commit_started_at = time.monotonic()
                     queue_wait_ms = int(round(max(0.0, commit_started_at - queued_at) * 1000))
                     committed = False
                     skipped_reason = ""
                     node.extra["tier3_admission_commit_attempted"] = True
-                    pool_before = self.tier3_auto_pool_count_snapshot()
-                    with self.lock:
-                        identity_existed_before = any(
-                            self._node_identity(existing) == identity
-                            for existing in self.runtime_nodes["tier3"]
-                        )
-                    if not self._tier3_business_side_effects_allowed(
+                    if stored is not None:
+                        pool_before = stored.before
+                        identity_existed_before = stored.identity_existed_before
+                    else:
+                        pool_before = self.tier3_auto_pool_count_snapshot()
+                        with self.lock:
+                            identity_existed_before = any(
+                                self._node_identity(existing) == identity
+                                for existing in self.runtime_nodes["tier3"]
+                            )
+                    if stored is None and not self._tier3_business_side_effects_allowed(
                         refresh_epoch=refresh_epoch,
                         cancel_event=source_stream_cancel_event,
                     ):
                         skipped_reason = "manager_closed_after_pass"
-                    elif not authority.allowed:
+                    elif stored is None and not authority.allowed:
                         skipped_reason = str(
                             authority.reason or "admission_authority_denied"
                         )
@@ -25086,24 +25181,41 @@ class ProxyTierManager:
                         # path to the single-node pool merge; full report construction,
                         # snapshots, export sync, runtime reload, and UI callbacks are
                         # handled by the reporter/side-effect queues.
-                        commit_outcome = self._commit_tier3_validated_node_fast(
-                            node,
-                            merged_report,
-                            startup_mode=startup_mode,
-                            max_pool_size=max_pool_size,
-                            refresh_epoch=refresh_epoch,
-                            cancel_event=source_stream_cancel_event,
-                        )
-                        committed = bool(commit_outcome.committed) and any(
-                            self._node_identity(existing) == identity
-                            and existing.status in {NodeStatus.ALIVE, NodeStatus.SLOW}
-                            for existing in commit_outcome.nodes
-                        )
-                        if not committed:
-                            skipped_reason = "pool_rule_rejected"
+                        try:
+                            commit_outcome = self._commit_tier3_validated_node_fast(
+                                node,
+                                merged_report,
+                                startup_mode=startup_mode,
+                                max_pool_size=max_pool_size,
+                                refresh_epoch=refresh_epoch,
+                                cancel_event=source_stream_cancel_event,
+                                stored=stored,
+                            )
+                        except Exception:
+                            # Mostly a snapshot write that failed, which leaves
+                            # the pool as it was.  The commit is still closed
+                            # below: the refresh waits for every pending one.
+                            skipped_reason = "commit_failed"
+                            log_raw_diagnostic(
+                                self.logger,
+                                "warning",
+                                "Bastion Layer admission commit failed",
+                                exc_info=True,
+                            )
+                        else:
+                            committed = bool(commit_outcome.committed) and any(
+                                self._node_identity(existing) == identity
+                                and existing.status in {NodeStatus.ALIVE, NodeStatus.SLOW}
+                                for existing in commit_outcome.nodes
+                            )
+                            if not committed:
+                                skipped_reason = "pool_rule_rejected"
                     elapsed_ms = int(round((time.monotonic() - commit_started_at) * 1000))
                     pool_after = self.tier3_auto_pool_count_snapshot()
                     update_source_stream_pool_snapshot(pool_after)
+                    if stored is not None:
+                        elapsed_ms += stored.elapsed_ms
+                        pool_after = stored.after
                     net_new_pool_growth = bool(
                         committed and int(pool_after.total) > int(pool_before.total)
                     )
@@ -25154,13 +25266,17 @@ class ProxyTierManager:
                         elapsed_ms=elapsed_ms,
                         queue_wait_ms=queue_wait_ms,
                     )
-                    committed_monotonic_ns = time.monotonic_ns()
+                    committed_monotonic_ns = (
+                        stored.published_monotonic_ns
+                        if stored is not None
+                        else time.monotonic_ns()
+                    )
                     committed_session_elapsed_ms = max(
                         0,
                         int(
                             round(
-                                (time.monotonic() - source_stream_session_started_at)
-                                * 1000.0
+                                committed_monotonic_ns / 1_000_000.0
+                                - source_stream_session_started_at * 1000.0
                             )
                         ),
                     )
@@ -25304,6 +25420,7 @@ class ProxyTierManager:
                             self.tier3_last_collection_at
                             or utc_now_iso()
                         )
+                    pool_floor = self._tier3_min_alive_nodes()
                     self._queue_tier3_commit_side_effects(
                         nodes=report_snapshot_nodes,
                         observed_nodes=[],
@@ -25316,6 +25433,14 @@ class ProxyTierManager:
                         changed=False,
                         snapshot_persisted=True,
                         refresh_report_snapshot=True,
+                        # A deferred Core start waits for the admission that
+                        # reaches the floor.  The others stay coalesced.
+                        notify_now=bool(
+                            committed
+                            and int(pool_before.healthy)
+                            < pool_floor
+                            <= int(pool_after.healthy)
+                        ),
                         metadata={
                             "collection_report_refresh": True,
                             "commit_sequence": int(commit_sequence),
@@ -28814,12 +28939,10 @@ class ProxyTierManager:
                     mark_source_stream_validator_progress()
                     update_source_stream_queue_progress()
 
-                def commit_process_validation_intent(
-                    node: Node,
-                    report_payload: dict[str, Any],
+                def process_intent_authority(
                     intent: AdmissionIntent,
-                ) -> AdmissionCommitted | AdmissionRejected:
-                    admission_authority = self._tier3_admission_authority_decision(
+                ) -> Tier3AdmissionAuthorityDecision:
+                    return self._tier3_admission_authority_decision(
                         purpose=intent.purpose,
                         refresh_epoch=refresh_epoch,
                         cancel_event=source_stream_cancel_event,
@@ -28828,6 +28951,58 @@ class ProxyTierManager:
                             source_stream_expansion_generation_id
                         ),
                     )
+
+                # Only the admission committer's thread touches this.
+                source_stream_stored_admissions: dict[
+                    IntentKey, Tier3StoredAdmission
+                ] = {}
+
+                def store_waiting_process_validation_intents(
+                    waiting: list[tuple[Node, AdmissionIntent]],
+                ) -> None:
+                    """Give nodes that already wait one shared snapshot write.
+
+                    Their commits follow one by one and find the write done.
+                    A node that is not stored here gets its own write there.
+                    """
+
+                    allowed = [
+                        (node, intent)
+                        for node, intent in waiting
+                        if process_intent_authority(intent).allowed
+                    ]
+                    if len(allowed) < 2:
+                        return
+                    try:
+                        stored = self._store_tier3_admissions(
+                            [node for node, _intent in allowed],
+                            max_pool_size=max_pool_size,
+                            refresh_epoch=refresh_epoch,
+                            cancel_event=source_stream_cancel_event,
+                        )
+                    except Exception:
+                        log_raw_diagnostic(
+                            self.logger,
+                            "warning",
+                            "Bastion Layer shared admission write failed; "
+                            "writing the nodes one by one",
+                            exc_info=True,
+                        )
+                        return
+                    for (_node, intent), admission in zip(allowed, stored):
+                        source_stream_stored_admissions[
+                            admission_intent_key(intent)
+                        ] = admission
+
+                def commit_process_validation_intent(
+                    node: Node,
+                    report_payload: dict[str, Any],
+                    intent: AdmissionIntent,
+                ) -> AdmissionCommitted | AdmissionRejected:
+                    stored = source_stream_stored_admissions.pop(
+                        admission_intent_key(intent), None
+                    )
+                    admission_authority = process_intent_authority(intent)
                     identity = self._node_identity(node)
                     with source_stream_ledger_lock:
                         dispatch_context = (
@@ -28852,6 +29027,7 @@ class ProxyTierManager:
                             "admission_authority": admission_authority,
                             "dispatch_context": dispatch_context,
                             "queued_at": time.monotonic(),
+                            "stored": stored,
                         }
                     )
                     pool_snapshot = self.tier3_auto_pool_count_snapshot()
@@ -28947,6 +29123,7 @@ class ProxyTierManager:
                     try:
                         validation_domain.bind_callbacks(
                             commit_node=commit_process_validation_intent,
+                            store_nodes=store_waiting_process_validation_intents,
                             attempt_observer=observe_process_validation_attempt,
                             terminal_observer=observe_process_validation_terminal,
                             admission_observer=observe_process_admission_result,
@@ -33097,6 +33274,7 @@ class ProxyTierManager:
         urls = self._exit_subscription_urls()
         if not urls:
             with self.lock:
+                self._hold_display_counts_locked("exit")
                 self.runtime_nodes["exit"] = self._load_exit_nodes([])
                 self._clear_subscription_source_check_evidence("exit")
             return False
@@ -33129,6 +33307,7 @@ class ProxyTierManager:
                 with self._tier3_active_stream_lock:
                     if self._manager_stop_requested():
                         return False
+                    self._hold_display_counts_locked("exit")
                     self.runtime_nodes["exit"] = self._load_exit_nodes(remote_nodes)
                     self._clear_subscription_source_check_evidence("exit")
             return True
@@ -33143,7 +33322,7 @@ class ProxyTierManager:
                 self._clear_subscription_source_check_evidence("exit")
                 self._mark_check("exit")
             return []
-        with self.operation_lock:
+        with self.operation_lock, self._display_count_hold_scope("exit"):
             if self._manager_stop_requested():
                 return list(self.runtime_nodes["exit"])
             if force_remote_refresh:
@@ -33678,6 +33857,8 @@ class ProxyTierManager:
         Display eligibility and origin predicates are the existing pool rules.
         Physical Tier1 groups count once, in the tier and in the pool; the pool
         otherwise counts individual user nodes.
+        While an automatic refresh checks the nodes it fetched, a layer counts
+        the nodes it had before (_hold_display_counts_locked).
         O(nodes + ledger entries), scalar indexes only, fixed-size return value.
         """
         from runtime_settings import strict_latency_limit_ms_for_path
@@ -33696,6 +33877,7 @@ class ProxyTierManager:
             pool = {"total": 0, "usable": 0}
             groups: dict[str, bool] = {}
             ledger = getattr(self, "_runtime_health_ledger", {})
+            held = getattr(self, "_display_count_holds", {})
             # Match exact-key then unique identity/pool fallback, as in
             # _runtime_health_entry_lookup_locked, without its per-node scan.
             matches: dict[tuple[str, str, str], int] = {}
@@ -33703,7 +33885,7 @@ class ProxyTierManager:
                 key = tuple(str(entry.get(k) or "") for k in ("tier", "identity", "pool_kind"))
                 matches[key] = matches.get(key, 0) + 1
             for tier in counts:
-                for node in self.runtime_nodes.get(tier, ()):
+                for node in held.get(tier) or self.runtime_nodes.get(tier, ()):
                     if tier == "tier3" and (
                         node_is_unverified_tcp_startup_candidate(node)
                         or node_has_tier3_cache_revalidation_pending(node)

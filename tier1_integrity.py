@@ -14,7 +14,7 @@ def _configured_port(value: Any, fallback: Any) -> tuple[int, str | None]:
 
 def tier1_link_integrity_issues(node: Any, entry: dict[str, Any]) -> list[str]:
     issues: list[str] = []
-    expected_address = str(entry.get("address", "")).strip()
+    expected_address = str(entry.get("address", "")).strip().strip("[]")
     expected_port, port_issue = _configured_port(entry.get("port"), getattr(node, "port", 0) or 0)
     if port_issue:
         issues.append(port_issue)
@@ -38,8 +38,6 @@ def tier1_link_integrity_issues(node: Any, entry: dict[str, Any]) -> list[str]:
     if security == "reality":
         if not extra.get("pbk"):
             issues.append("missing reality public key")
-        if extra.get("sid") in {None, ""}:
-            issues.append("missing reality short id")
     return issues
 
 

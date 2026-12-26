@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="zh-CN" data-lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tesseract · 代理客户端</title>
+<meta name="description" content="Tesseract 是基于 Mihomo 内核的代理客户端。节点按层级依次使用，当前层级不可用时自动回退；已有节点全部不可用时，可从公开来源收集节点并逐一验证。" data-i-content="meta.desc">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#FFFFFF">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Tesseract">
+<meta property="og:title" content="Tesseract">
+<meta property="og:description" content="Tesseract 是基于 Mihomo 内核的代理客户端。节点按层级依次使用，当前层级不可用时自动回退；已有节点全部不可用时，可从公开来源收集节点并逐一验证。" data-i-content="meta.desc">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/instrument-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/boot.js"></script>
+<script src="assets/i18n.js" defer></script>
+<script src="assets/shots/shots.js" defer></script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main" data-i="skip">跳到正文</a>
+
+<header class="top" data-top>
+  <div class="top-in">
+    <a class="brand" href="#main" aria-label="Tesseract">
+      <svg class="brand-mark" viewBox="0 0 100 100" aria-hidden="true"><path d="M42.5 90V47A17 17 0 0 0 25.5 30H6M57.5 90V47A17 17 0 0 1 74.5 30H94"/><circle class="brand-dot" cx="80" cy="11" r="5.8"/></svg>
+      <span class="wordmark" translate="no">Tesseract</span>
+    </a>
+    <nav class="top-r" aria-label="Tesseract">
+      <a class="top-a hide-sm" href="#tiers" data-i="nav.tiers">层级</a>
+      <a class="top-a hide-sm" href="#craft" data-i="nav.craft">细节</a>
+      <a class="top-a" href="#download" data-i="nav.download">下载</a>
+      <a class="top-a hide-sm" href="#faq" data-i="nav.faq">常见问题</a>
+      <a class="top-a hide-md" href="https://github.com/definitlynotme/Tesseract" translate="no">GitHub</a>
+      <div class="lang" data-lang>
+        <button class="lang-b" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="语言" data-i-aria-label="lang.label" data-lang-button>
+          <span data-lang-current>中文</span>
+          <svg class="lang-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.75 6 7.75l3-3"/></svg>
+        </button>
+        <ul class="lang-menu" role="listbox" tabindex="-1" hidden data-lang-menu></ul>
+      </div>
+    </nav>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+
+  <!-- The opening. The name and what it is, from the first frame. Below them the 「豁然」 mark at
+       the scale of the page: a narrow passage with a light at its far end. Read on, and the far end
+       comes nearer, the passage opens onto a horizon, and out of it the app itself comes up and
+       opens to its full width. -->
+  <section class="pass" aria-labelledby="hero-t" data-pass>
+    <div class="stage" data-stage>
+      <svg class="geo" aria-hidden="true" data-geo>
+        <path class="wall" pathLength="1" data-wall="l"/>
+        <path class="wall" pathLength="1" data-wall="r"/>
+        <path class="open" pathLength="1" data-open="l"/>
+        <path class="open" pathLength="1" data-open="r"/>
+      </svg>
+      <span class="light" aria-hidden="true" data-light></span>
+      <div class="hero" data-hero>
+        <h1 class="hero-t" id="hero-t" translate="no">Tesseract</h1>
+        <p class="hero-s" data-i="hero.sub">代理客户端</p>
+        <p class="hero-l" data-i="hero.lead">当前节点不可用时，自动切换到下一层级；全部不可用时，可从公开来源收集并验证新节点。</p>
+        <div class="hero-a">
+          <a class="btn btn-primary btn-lg" data-asset="exe" href="https://github.com/definitlynotme/Tesseract/releases/download/v0.1.6/Tesseract-Setup-0.1.6-win-x64.exe">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5v10.5M7.5 10.75 12 15.25l4.5-4.5M5.5 19.5h13"/></svg>
+            <span data-i="hero.cta">下载 Windows 版</span>
+          </a>
+          <a class="btn btn-quiet btn-lg" href="https://github.com/definitlynotme/Tesseract">
+            <span translate="no">GitHub</span>
+            <svg class="ic ic-out" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 15.5l7-7M9.75 8.5h5.75v5.75"/></svg>
+          </a>
+        </div>
+        <p class="hero-m"><span data-i="get.version">版本</span> <span data-rel="version">0.1.6</span></p>
+      </div>
+      <figure class="window" data-window>
+        <img data-shot="overview" width="2560" height="1600" alt="Tesseract 的总览：当前层级 Vanguard，当前出口、流量和回退顺序。" data-i-alt="alt.overview" decoding="async" fetchpriority="high">
+        <noscript><img src="assets/shots/zh-CN/overview.webp" width="2560" height="1600" alt="Tesseract 的总览：当前层级 Vanguard，当前出口、流量和回退顺序。"></noscript>
+      </figure>
+      <svg class="cue" viewBox="0 0 12 12" aria-hidden="true" data-cue><path d="M3 4.5 6 7.5l3-3"/></svg>
+    </div>
+  </section>
+
+  <!-- The tiers: who stands where, under each tier's own tab. -->
+  <section class="sec" id="tiers" aria-labelledby="tiers-t">
+    <div class="wrap">
+      <div class="head" data-reveal>
+        <p class="kicker" data-i="tiers.kicker">层级</p>
+        <h2 class="h2" id="tiers-t" data-i="tiers.title">节点分为三个层级，按顺序使用。</h2>
+      </div>
+      <figure class="shot shot-wide" data-reveal>
+        <img data-shot="tiers" src="assets/shots/zh-CN/tiers.webp" width="2036" height="588" alt="层级页：Vanguard、Sentinel、Bastion 和 Gateway，下面是 Vanguard 的节点。" data-i-alt="alt.tiers" loading="lazy" decoding="async">
+      </figure>
+      <ul class="roles" data-roles data-reveal>
+        <li class="role" data-role="vanguard"><span class="role-n" translate="no">Vanguard</span><span class="role-d" data-i="tiers.vanguard">第一层级，默认承载代理流量。</span></li>
+        <li class="role" data-role="sentinel"><span class="role-n" translate="no">Sentinel</span><span class="role-d" data-i="tiers.sentinel">第二层级，在第一层级不可用时接替。</span></li>
+        <li class="role" data-role="bastion"><span class="role-n" translate="no">Bastion</span><span class="role-d" data-i="tiers.bastion">最后一个层级，节点由 Tesseract 从公开来源自动收集。</span></li>
+        <li class="role" data-role="gateway"><span class="role-n" translate="no">Gateway</span><span class="role-d" data-i="tiers.gateway">可选的固定出口。启用后，网站看到的始终是同一地址。</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- Falling back: the fallback order on the overview, before and after a tier stops. -->
+  <section class="sec" id="fallback" aria-labelledby="fall-t">
+    <div class="wrap split">
+      <div class="split-text" data-reveal>
+        <p class="kicker" data-i="fall.kicker">回退</p>
+        <h2 class="h2" id="fall-t" data-i="fall.title">当前层级不可用时，自动回退到下一层级。</h2>
+        <p class="body" data-i="fall.body">原层级恢复后，自动切换回去，无需手动操作。三个层级按优先级使用，而非串联：同一时间只有一个层级承载流量。</p>
+        <div class="fall-ctl" data-fall-ctl>
+          <span class="fall-n" translate="no">Vanguard</span>
+          <span class="fall-st" data-fall-state data-i="fall.on">可用</span>
+          <button class="switch" type="button" role="switch" aria-checked="true" aria-label="Vanguard" data-fall-switch></button>
+        </div>
+      </div>
+      <figure class="shot shot-deck" data-fall data-reveal>
+        <img data-shot="deck-a" src="assets/shots/zh-CN/deck-a.webp" width="858" height="536" alt="回退顺序：Vanguard 承载流量，Sentinel 待命。" data-i-alt="alt.deck_a" loading="lazy" decoding="async">
+        <img class="deck-b" data-shot="deck-b" src="assets/shots/zh-CN/deck-b.webp" width="858" height="536" alt="回退顺序：已回退，Sentinel 承载流量，Vanguard 不可用。" data-i-alt="alt.deck_b" loading="lazy" decoding="async">
+      </figure>
+    </div>
+  </section>
+
+  <!-- Bastion: the last tier, which the app fills by itself. Candidates come down from public
+       sources, each is tried for real at the line, and the ones that work settle into the pool
+       (site.js plays it once when it is seen; the visitor can play it again). -->
+  <section class="sec" id="bastion" aria-labelledby="bastion-t">
+    <div class="wrap split">
+      <div class="split-text" data-reveal>
+        <p class="kicker" translate="no">Bastion</p>
+        <h2 class="h2" id="bastion-t" data-i="bastion.title">最后一个层级的节点，由 Tesseract 自动收集。</h2>
+        <p class="body" data-i="bastion.body">Tesseract 从公开来源收集节点，包括 GitHub 仓库、Telegram 频道和订阅链接。每个节点都经内核实际连接测试，仅保留可用节点；可用节点不足时自动补充。各来源以往的可用率决定后续的收集顺序。</p>
+      </div>
+      <figure class="harvest" aria-label="动画：从公开来源收集的节点逐一测试，可用节点进入 Garrison 节点池。" data-i-aria-label="bastion.fig" data-harvest data-reveal>
+        <div class="hv-srcs" aria-hidden="true">
+          <span class="hv-src" data-i="bastion.src.gh">GitHub 仓库</span>
+          <span class="hv-src" data-i="bastion.src.tg">Telegram 频道</span>
+          <span class="hv-src" data-i="bastion.src.sub">订阅地址</span>
+        </div>
+        <canvas class="hv-cv" aria-hidden="true" data-harvest-canvas></canvas>
+        <p class="hv-gate" aria-hidden="true" data-harvest-gate><span data-i="bastion.gate">逐一测试</span></p>
+        <div class="hv-pool" aria-hidden="true" data-harvest-pool>
+          <p class="hv-head"><span class="hv-name" translate="no">Garrison</span><span class="hv-state" data-harvest-state data-i="bastion.filling">正在补充</span></p>
+          <p class="hv-count"><span class="hv-n" data-harvest-n>0</span> <span class="hv-unit" data-i="bastion.avail">可用</span></p>
+          <p class="hv-min" data-harvest-min><span data-i="bastion.min">最少可用节点</span> <span class="hv-min-n">3</span></p>
+        </div>
+        <button class="hv-again tlink" type="button" data-harvest-again data-i="bastion.again">重新播放</button>
+      </figure>
+    </div>
+    <div class="wrap bastion-ui">
+      <article class="b-ui" data-reveal>
+        <figure class="shot"><img data-shot="sources" src="assets/shots/zh-CN/sources.webp" width="1544" height="552" alt="配置页的公共来源：GitHub 仓库、Telegram 频道和订阅地址。" data-i-alt="alt.sources" loading="lazy" decoding="async"></figure>
+        <p class="note" data-i="bastion.ui.sources">支持添加自定义来源。</p>
+      </article>
+      <article class="b-ui" data-reveal>
+        <figure class="shot"><img data-shot="deck-bastion" src="assets/shots/zh-CN/deck-bastion.webp" width="858" height="536" alt="回退顺序：Bastion 正在补充。" data-i-alt="alt.deck_bastion" loading="lazy" decoding="async"></figure>
+        <p class="note" data-i="bastion.ui.deck">补充状态显示在总览页。</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- Two watches: where the world sees you, and what happens when every way is down. -->
+  <section class="sec" id="watch" aria-label="出口与熔断保护" data-i-aria-label="watch.label">
+    <div class="wrap pair" data-scale-group>
+      <article class="pair-i" data-reveal>
+        <figure class="shot"><img data-shot="exit" src="assets/shots/zh-CN/exit.webp" width="1192" height="536" alt="当前出口：IPv4 与 IPv6 地址、位置和所属的网络。" data-i-alt="alt.exit" loading="lazy" decoding="async"></figure>
+        <p class="kicker" data-i="exit.kicker">出口</p>
+        <h3 class="h3" data-i="exit.title">切换线路后，自动检测当前出口。</h3>
+        <p class="body" data-i="exit.body">显示出口的 IP 地址、所在城市和所属网络，IPv4 与 IPv6 分别检测。</p>
+      </article>
+      <article class="pair-i" data-reveal>
+        <figure class="shot"><img data-shot="guard" src="assets/shots/zh-CN/guard.webp" width="858" height="434" alt="接管方式、熔断保护（已布防）和节点。" data-i-alt="alt.guard" loading="lazy" decoding="async"></figure>
+        <p class="kicker" data-i="guard.kicker">熔断保护</p>
+        <h3 class="h3" data-i="guard.title">所有层级均不可用时，熔断保护将阻断流量。</h3>
+        <p class="body" data-i="guard.body">以免暴露真实 IP 地址。任一层级恢复后，流量自动放行。</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- Taking traffic in, and the one list that routes it. -->
+  <section class="sec" id="routing" aria-labelledby="route-t">
+    <div class="wrap split split-rev">
+      <div class="split-text" data-reveal>
+        <p class="kicker" data-i="route.kicker">接管与分流</p>
+        <h2 class="h2" id="route-t" data-i="route.title">支持系统代理和虚拟网卡两种接管方式。</h2>
+        <p class="body" data-i="route.body">大多数程序通过系统代理接管；不遵循系统代理的程序，可通过虚拟网卡（TUN）模式接管。分流规则为单一列表，自上而下依次匹配。</p>
+      </div>
+      <div class="stack" data-reveal>
+        <figure class="shot"><img data-shot="capture" src="assets/shots/zh-CN/capture.webp" width="1544" height="596" alt="配置页的接管方式：系统代理和虚拟网卡模式。" data-i-alt="alt.capture" loading="lazy" decoding="async"></figure>
+        <figure class="shot"><img data-shot="routing" src="assets/shots/zh-CN/routing.webp" width="1544" height="566" alt="配置页的分流：代理路由规则。" data-i-alt="alt.routing" loading="lazy" decoding="async"></figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- The core and what it speaks: a line of names, no pictures. -->
+  <section class="sec" id="protocols" aria-labelledby="proto-t">
+    <div class="wrap proto" data-reveal>
+      <p class="kicker" data-i="proto.kicker">协议</p>
+      <h2 class="h2" id="proto-t" data-i="proto.title">基于 Mihomo 内核。</h2>
+      <p class="body" data-i="proto.body">支持以下十一种协议。</p>
+      <ul class="proto-list" translate="no">
+        <li>VLESS</li><li>VMess</li><li>Trojan</li><li>Shadowsocks</li><li>ShadowsocksR</li><li>SOCKS5</li><li>Hysteria2</li><li>TUIC</li><li>AnyTLS</li><li>Naive</li><li>WireGuard</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- Nine languages: the letter inside the app, in whichever of them the visitor picks. -->
+  <section class="sec" id="languages" aria-labelledby="langs-t">
+    <div class="wrap split">
+      <div class="split-text" data-reveal>
+        <p class="kicker" data-i="langs.kicker">语言</p>
+        <h2 class="h2" id="langs-t" data-i="langs.title">界面支持九种语言。</h2>
+        <p class="body" data-i="langs.body">应用内的《给用户的信》同样提供九种语言版本。</p>
+        <div class="langs" role="radiogroup" aria-label="语言" data-i-aria-label="lang.label" data-langs></div>
+      </div>
+      <figure class="letter float" data-letter data-reveal>
+        <img data-shot="letter" data-own src="assets/shots/zh-CN/letter.webp" width="1368" height="1428" alt="给用户的信，第一页。" data-i-alt="alt.letter" loading="lazy" decoding="async">
+      </figure>
+    </div>
+  </section>
+
+  <!-- The small things. -->
+  <section class="sec" id="craft" aria-labelledby="craft-t">
+    <div class="wrap">
+      <div class="head" data-reveal>
+        <p class="kicker" data-i="craft.kicker">细节</p>
+        <h2 class="h2" id="craft-t" data-i="craft.title">其他功能</h2>
+      </div>
+      <div class="craft">
+        <article class="craft-i craft-tall" data-reveal>
+          <figure class="float"><img data-shot="palette" src="assets/shots/zh-CN/palette.webp" width="1408" height="1260" alt="搜索与命令。" data-i-alt="alt.palette" loading="lazy" decoding="async"></figure>
+          <h3 class="h4" data-i="craft.palette.t">搜索与命令</h3>
+          <p class="note" data-i="craft.palette.d">按 Ctrl K 可搜索全部设置和操作。</p>
+        </article>
+        <div class="craft-col">
+          <article class="craft-i" data-reveal>
+            <figure class="shot"><img data-shot="latency" src="assets/shots/zh-CN/latency.webp" width="1544" height="478" alt="延迟上限，和每个节点的延迟。" data-i-alt="alt.latency" loading="lazy" decoding="async"></figure>
+            <h3 class="h4" data-i="craft.latency.t">延迟上限</h3>
+            <p class="note" data-i="craft.latency.d">延迟超过上限的节点视为不可用。</p>
+          </article>
+          <article class="craft-i" data-reveal>
+            <figure class="shot"><img data-shot="alerts" src="assets/shots/zh-CN/alerts.webp" width="1544" height="796" alt="提醒的设置。" data-i-alt="alt.alerts" loading="lazy" decoding="async"></figure>
+            <h3 class="h4" data-i="craft.alerts.t">提醒</h3>
+            <p class="note" data-i="craft.alerts.d">发生层级回退、系统代理被其他程序修改等情况时，发送提醒。</p>
+          </article>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec get" id="download" aria-labelledby="get-t">
+    <div class="wrap">
+      <div class="get-head" data-reveal>
+        <p class="kicker" data-i="get.kicker">下载</p>
+        <h2 class="h2" id="get-t"><span translate="no">Tesseract</span> <span data-rel="version">0.1.6</span></h2>
+        <p class="get-rel"><time data-rel="date" datetime="2026-11-21">2026 年 11 月 21 日</time></p>
+        <p class="body" data-i="get.note">目前提供 Windows 版本，其他平台的版本正在构建中。</p>
+      </div>
+      <ul class="plats" role="list" data-reveal>
+        <li class="plat is-ready">
+          <span class="plat-n" translate="no">Windows</span>
+          <span class="plat-req"><span>Windows 10 / 11</span> · <span data-i="get.bits">64 位</span></span>
+          <span class="plat-act">
+            <a class="btn btn-primary" data-asset="exe" href="https://github.com/definitlynotme/Tesseract/releases/download/v0.1.6/Tesseract-Setup-0.1.6-win-x64.exe">
+              <span data-i="get.exe">下载安装包</span><span class="btn-sub" data-size="exe">43.9 MB</span>
+            </a>
+            <a class="plat-alt tlink" data-asset="zip" href="https://github.com/definitlynotme/Tesseract/releases/download/v0.1.6/Tesseract-0.1.6-win-x64-portable.zip"><span data-i="get.zip">便携版</span> <span class="plat-size" data-size="zip">56.4 MB</span></a>
+          </span>
+        </li>
+        <li class="plat"><span class="plat-n" translate="no">macOS</span><span class="plat-req"></span><span class="plat-act"><span class="st st-soon"><span class="voice" data-i="soon">构建中</span></span></span></li>
+        <li class="plat"><span class="plat-n" translate="no">Linux</span><span class="plat-req"></span><span class="plat-act"><span class="st st-soon"><span class="voice" data-i="soon">构建中</span></span></span></li>
+        <li class="plat"><span class="plat-n" translate="no">Android</span><span class="plat-req"></span><span class="plat-act"><span class="st st-soon"><span class="voice" data-i="soon">构建中</span></span></span></li>
+        <li class="plat"><span class="plat-n" translate="no">iOS</span><span class="plat-req"></span><span class="plat-act"><span class="st st-soon"><span class="voice" data-i="soon">构建中</span></span></span></li>
+      </ul>
+      <p class="get-links" data-reveal>
+        <a class="tlink" data-asset="notes" href="https://github.com/definitlynotme/Tesseract/releases/tag/v0.1.6" data-i="get.notes">更新说明</a>
+        <a class="tlink" href="https://github.com/definitlynotme/Tesseract/releases" data-i="get.all">全部版本</a>
+        <a class="tlink" data-asset="sums" href="https://github.com/definitlynotme/Tesseract/releases/download/v0.1.6/SHA256SUMS.txt" data-i="get.sums">校验和</a>
+      </p>
+    </div>
+  </section>
+
+  <section class="sec faq" id="faq" aria-labelledby="faq-t">
+    <div class="wrap faq-grid">
+      <div class="faq-head" data-reveal>
+        <p class="kicker" data-i="faq.kicker">常见问题</p>
+        <h2 class="h2" id="faq-t" data-i="faq.title">关于 Tesseract</h2>
+      </div>
+      <div class="faq-list" data-reveal>
+        <details class="qa">
+          <summary class="qa-q"><span data-i="faq.q1">什么是 Tesseract？</span><svg class="qa-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.75 6 7.75l3-3"/></svg></summary>
+          <p class="qa-a" data-i="faq.a1">Tesseract 是基于 Mihomo（Clash.Meta）内核的代理客户端。节点分为 Vanguard、Sentinel、Bastion 三个层级，按顺序使用；其中 Bastion 的节点由 Tesseract 从公开来源自动收集。Gateway 为可选的固定出口。</p>
+        </details>
+        <details class="qa">
+          <summary class="qa-q"><span data-i="faq.q2">Tesseract 是否提供节点或订阅？</span><svg class="qa-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.75 6 7.75l3-3"/></svg></summary>
+          <p class="qa-a" data-i="faq.a2">不提供。前两个层级使用用户导入的节点和订阅；Bastion 从公开来源收集节点，默认关闭。</p>
+        </details>
+        <details class="qa">
+          <summary class="qa-q"><span data-i="faq.q3">Bastion 的节点是否可信？</span><svg class="qa-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.75 6 7.75l3-3"/></svg></summary>
+          <p class="qa-a" data-i="faq.a3">这些节点来自公开来源，运营方未知。流量经由 Bastion 时，请勿登录账号或输入密码。</p>
+        </details>
+        <details class="qa">
+          <summary class="qa-q"><span data-i="faq.q4">哪些程序的流量会经过 Tesseract？</span><svg class="qa-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.75 6 7.75l3-3"/></svg></summary>
+          <p class="qa-a" data-i="faq.a4">系统代理覆盖浏览器和大多数软件；启用虚拟网卡（TUN）模式后，本机全部流量均经过 Tesseract。虚拟网卡模式需要管理员权限。</p>
+        </details>
+        <details class="qa">
+          <summary class="qa-q"><span data-i="faq.q5">支持哪些系统和语言？</span><svg class="qa-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.75 6 7.75l3-3"/></svg></summary>
+          <p class="qa-a" data-i="faq.a5">目前支持 Windows 10 / 11（64 位）；macOS、Linux、Android 和 iOS 版本正在构建中。界面语言包括简体中文、English、Deutsch、Español、Français、日本語、한국어、Português (Brasil) 和 Русский。</p>
+        </details>
+        <details class="qa">
+          <summary class="qa-q"><span data-i="faq.q6">是否收费？</span><svg class="qa-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.75 6 7.75l3-3"/></svg></summary>
+          <p class="qa-a" data-i="faq.a6">免费，基于 GPL-3.0 许可证开源。应用内更新仅安装通过签名验证的版本。</p>
+        </details>
+        <details class="qa">
+          <summary class="qa-q"><span data-i="faq.q7">与 Tesseract OCR 是否有关？</span><svg class="qa-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.75 6 7.75l3-3"/></svg></summary>
+          <p class="qa-a" data-i="faq.a7">没有关联，仅名称相同。</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <p class="foot-a">
+      <svg class="foot-mark" viewBox="0 0 100 100" aria-hidden="true"><path d="M42.5 90V47A17 17 0 0 0 25.5 30H6M57.5 90V47A17 17 0 0 1 74.5 30H94"/><circle cx="80" cy="11" r="5.8"/></svg>
+      <span translate="no">Tesseract</span>
+      <span class="foot-sep">·</span>
+      <span translate="no">GPL-3.0</span>
+    </p>
+    <p class="foot-links">
+      <a class="tlink" href="https://github.com/definitlynotme/Tesseract" data-i="foot.source">源代码</a>
+      <a class="tlink" href="https://github.com/definitlynotme/Tesseract/releases" data-i="foot.releases">发布页</a>
+      <a class="tlink" href="https://github.com/definitlynotme/Tesseract/blob/main/LICENSE" data-i="foot.license">许可证</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

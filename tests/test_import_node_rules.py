@@ -120,6 +120,29 @@ class ImportNodeRulesTests(unittest.TestCase):
                 self.assertEqual(restored.extra.get("username"), parsed.extra.get("username"))
                 self.assertIsNotNone(node_to_clash_proxy(restored))
 
+    def test_hysteria2_account_and_hop_ports_survive_the_tier1_roundtrip(self) -> None:
+        for link in (
+            "hysteria2://bob:pw@h.example:443,20000-30000?sni=h.example#a",
+            "hy2://bob:pw@h.example:443?mport=443,20000-30000&sni=h.example#a",
+        ):
+            with self.subTest(link=link):
+                parsed = parse_node_uri(link, source="paste", tier="tier1")
+                assert parsed is not None
+                (restored,) = expand_tier1_entry(tier1_import_entries_from_nodes([parsed])[0])
+                proxy = node_to_clash_proxy(restored)
+                assert proxy is not None
+                self.assertEqual(
+                    (proxy["port"], proxy["ports"], proxy["password"]),
+                    (443, "443,20000-30000", "bob:pw"),
+                )
+
+    def test_hysteria2_accounts_on_one_server_are_not_duplicates(self) -> None:
+        nodes = [
+            parse_node_uri(f"hysteria2://{account}@h.example:443", tier="tier1")
+            for account in ("bob:one", "bob:two", "eve:one")
+        ]
+        self.assertEqual(len({node_duplicate_key(node) for node in nodes if node is not None}), 3)
+
     def test_unique_import_name_adds_numeric_suffix(self) -> None:
         self.assertEqual(unique_import_name("Tokyo", {"Tokyo", "Tokyo-2"}), "Tokyo-3")
         self.assertEqual(unique_import_name("", set()), "imported-node")
@@ -130,7 +153,7 @@ class ImportNodeRulesTests(unittest.TestCase):
             (
                 "vless://11111111-1111-1111-1111-111111111111@example.com:8443"
                 "?type=tcp&security=reality&encryption=none&flow=xtls-rprx-vision"
-                "&sni=www.cloudflare.com&fp=chrome&pbk=test-public-key&sid=abcd#sing-box-vless-reality-vision"
+                "&sni=www.cloudflare.com&fp=chrome&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd#sing-box-vless-reality-vision"
             ),
             "hysteria2://hy2-password@example.com:443/?obfs=salamander&sni=hy2.local#sing-box-hysteria2-udp443",
         ]
@@ -149,11 +172,11 @@ class ImportNodeRulesTests(unittest.TestCase):
     def test_duplicate_key_ignores_uri_fragment_and_query_order(self) -> None:
         uri_a = (
             "vless://11111111-1111-1111-1111-111111111111@example.com:443"
-            "?encryption=none&security=reality&type=tcp&pbk=test&sid=abcd&sni=www.microsoft.com#One"
+            "?encryption=none&security=reality&type=tcp&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd&sni=www.microsoft.com#One"
         )
         uri_b = (
             "vless://11111111-1111-1111-1111-111111111111@example.com:443"
-            "?sni=www.microsoft.com&sid=abcd&pbk=test&type=tcp&security=reality&encryption=none#Two"
+            "?sni=www.microsoft.com&sid=abcd&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&type=tcp&security=reality&encryption=none#Two"
         )
         node_a = parse_node_uri(uri_a, tier="tier1")
         node_b = parse_node_uri(uri_b, tier="tier1")

@@ -21,6 +21,18 @@ from gateway_selection import GatewaySelection, gateway_identity
 from geodata_runtime import runtime_config_text_uses_geodata
 from log_event_reports import log_raw_diagnostic
 from models import Node
+from parser import (
+    VMESS_CIPHERS,
+    NodeValidationError,
+    certificate_pin,
+    hop_ports,
+    is_core_number,
+    reality_options,
+    shadowsocks_plugin,
+    ssr_options,
+    vless_encryption,
+    wireguard_options,
+)
 from shadowsocks_capabilities import (
     SUPPORTED_SHADOWSOCKS_CIPHERS,
     normalize_shadowsocks_cipher,
@@ -48,6 +60,19 @@ from runtime_source_transport import (
 from routing_rules import compile_rule_list, stored_rule_list
 from tier1_protocols import group_tier1_nodes, is_tier1_protocol_variant, tier1_auto_group_name, tier1_proxy_name, tier1_select_group_name
 
+
+# The core's YAML reader takes more spellings for a number or a date than PyYAML does: 12e4, 0899,
+# 2024-1-2. Without quotes such a password changes, and such a REALITY short ID makes the core
+# refuse the whole configuration.
+yaml.SafeDumper.add_implicit_resolver(
+    "tag:yaml.org,2002:float",
+    re.compile(
+        r"[-+]?(?:(?:[0-9_]+(?:\.[0-9_]*)?|\.[0-9_]+)(?:e(?:_*[-+])?[0-9_]+)?|0_*[box][-+0-9a-f_]+)$"
+        r"|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}",
+        re.IGNORECASE,
+    ),
+    list("-+.0123456789"),
+)
 
 SUPPORTED_CLASH_PROTOCOLS = {"vless", "vmess", "trojan", "ss", "ssr", "hysteria2", "anytls", "tuic", "http", "socks5", "wireguard"}
 # Resolver defaults are not written here any more: ``client.dns.mode`` selects
@@ -285,9 +310,23 @@ def _is_tls_enabled(node: Node) -> bool:
     return bool(node.tls or security in {"tls", "reality"} or node.protocol == "trojan")
 
 
-def _client_fingerprint(node: Node) -> str | None:
-    fingerprint = node.extra.get("fp") or node.extra.get("client-fingerprint")
-    return str(fingerprint) if fingerprint else None
+# The browser fingerprints the bundled core knows.
+_CLIENT_FINGERPRINTS = frozenset(
+    {
+        "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized",
+        "chrome120", "firefox120", "safari16",
+        "chrome_psk", "chrome_psk_shuffle", "chrome_padding_psk_shuffle", "chrome_pq", "chrome_pq_psk",
+    }
+)
+
+
+def _client_fingerprint(node: Node, *, reality: bool = False) -> str | None:
+    fingerprint = str(node.extra.get("fp") or node.extra.get("client-fingerprint") or "")
+    if reality:
+        # Without one it knows, the core never opens a REALITY connection.
+        fingerprint = fingerprint.strip().lower()
+        return fingerprint if fingerprint in _CLIENT_FINGERPRINTS else "chrome"
+    return fingerprint or None
 
 
 def _is_ip_literal(value: str) -> bool:
@@ -311,6 +350,20 @@ def _extra_value(node: Node, *keys: str) -> Any:
         if key in node.extra and node.extra[key] is not None and node.extra[key] != "":
             return node.extra[key]
     return None
+
+
+def _extra_first(node: Node, *keys: str) -> Any:
+    """Return an option. A link that repeats a parameter means its first value."""
+    value = _extra_value(node, *keys)
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    return value
+
+
+def _extra_text(node: Node, *keys: str) -> str:
+    """Return the same option as text, or "" if it is not set."""
+    value = _extra_first(node, *keys)
+    return "" if value is None else str(value)
 
 
 def _apply_alpn_options(
@@ -344,6 +397,28 @@ def _extra_bool(value: Any) -> bool:
         return value
     text = str(value).strip().lower()
     return text in {"1", "true", "yes", "y", "on"}
+
+
+def _apply_options(options: dict[str, Any], node: Node, kind: type, *names: str) -> None:
+    """Copy node options in the type the core reads. It refuses the whole configuration over another."""
+    for name in names:
+        value = _extra_first(node, name, name.replace("-", "_"))
+        if value is None:
+            continue
+        if kind is bool:
+            options[name] = _extra_bool(value)
+        elif kind is str:
+            options[name] = str(value)
+        elif is_core_number(value):
+            options[name] = value
+
+
+def _range_end(text: str) -> int:
+    """Return the upper end of a number or range (``100-1000``), or -1 if the core cannot read it."""
+    parts = text.split("-")
+    if len(parts) > 2 or not all(map(is_core_number, parts)) or int(parts[0]) > int(parts[-1]):
+        return -1
+    return int(parts[-1])
 
 
 def _apply_transport_options(proxy: dict[str, Any], node: Node) -> None:
@@ -387,15 +462,17 @@ def _apply_transport_options(proxy: dict[str, Any], node: Node) -> None:
             xhttp_opts["path"] = node.path
         if node.host:
             xhttp_opts["host"] = node.host
-        for source_key, target_key in {
-            "mode": "mode",
-            "headers": "headers",
-            "no-grpc-header": "no-grpc-header",
-            "x-padding-bytes": "x-padding-bytes",
-            "sc-max-each-post-bytes": "sc-max-each-post-bytes",
-        }.items():
-            if source_key in node.extra:
-                xhttp_opts[target_key] = node.extra[source_key]
+        mode = _extra_text(node, "mode").lower()
+        if mode in {"auto", "stream-one", "stream-up", "packet-up"}:
+            xhttp_opts["mode"] = mode
+        headers = node.extra.get("headers")
+        if isinstance(headers, dict) and headers:
+            xhttp_opts["headers"] = {str(name): str(value) for name, value in headers.items()}
+        _apply_options(xhttp_opts, node, bool, "no-grpc-header")
+        for key, least in (("x-padding-bytes", 0), ("sc-max-each-post-bytes", 1)):
+            size = _extra_text(node, key)
+            if _range_end(size) >= least:
+                xhttp_opts[key] = size
         if xhttp_opts:
             proxy["xhttp-opts"] = xhttp_opts
 
@@ -408,7 +485,8 @@ def _apply_tls_options(proxy: dict[str, Any], node: Node, *, vless_or_vmess: boo
     if server_name:
         key = "servername" if vless_or_vmess else "sni"
         proxy[key] = server_name
-    client_fingerprint = _client_fingerprint(node)
+    reality = reality_options(node)
+    client_fingerprint = _client_fingerprint(node, reality=bool(reality))
     if client_fingerprint:
         proxy["client-fingerprint"] = client_fingerprint
     skip_cert = _extra_value(
@@ -421,36 +499,8 @@ def _apply_tls_options(proxy: dict[str, Any], node: Node, *, vless_or_vmess: boo
     )
     if skip_cert is not None:
         proxy["skip-cert-verify"] = _extra_bool(skip_cert)
-    if str(node.security or "").strip().lower() == "reality" or node.extra.get("pbk"):
-        public_key = node.extra.get("pbk")
-        short_id = node.extra.get("sid")
-        if public_key and short_id is not None:
-            proxy["reality-opts"] = {
-                "public-key": str(public_key),
-                "short-id": str(short_id),
-            }
-
-
-def _parse_ss_plugin(plugin: str | None) -> tuple[str | None, dict[str, Any] | None]:
-    if not plugin:
-        return None, None
-    chunks = [chunk for chunk in str(plugin).split(";") if chunk]
-    if not chunks:
-        return None, None
-    plugin_name = chunks[0]
-    plugin_opts: dict[str, Any] = {}
-    for chunk in chunks[1:]:
-        if "=" not in chunk:
-            continue
-        key, value = chunk.split("=", 1)
-        normalized_key = key.replace("_", "-")
-        if normalized_key in {"obfs", "mode"}:
-            plugin_opts["mode"] = value
-        elif normalized_key in {"obfs-host", "host"}:
-            plugin_opts["host"] = value
-        else:
-            plugin_opts[normalized_key] = value
-    return plugin_name, plugin_opts or None
+    if reality:
+        proxy["reality-opts"] = reality
 
 
 def node_to_clash_proxy(
@@ -480,15 +530,35 @@ def node_to_clash_proxy(
         "port": int(node.port),
         "udp": True,
     }
+    try:
+        return _with_protocol_options(proxy, node, protocol, logger)
+    except NodeValidationError as exc:
+        log_raw_diagnostic(
+            logger,
+            "warning",
+            "Skipping %s node %s the core cannot use: %s",
+            protocol,
+            node.name or node.address,
+            exc.safe_message,
+        )
+        return None
 
+
+def _with_protocol_options(
+    proxy: dict[str, Any], node: Node, protocol: str, logger: logging.Logger
+) -> dict[str, Any] | None:
     if protocol == "vless":
         if not node.uuid:
             log_raw_diagnostic(logger, "warning", "Skipping VLESS node %s without UUID", node.name or node.address)
             return None
         proxy["uuid"] = node.uuid
-        flow = node.extra.get("flow")
-        if flow:
+        # The only flow the core still has; it refuses the whole configuration over an older one.
+        flow = _extra_text(node, "flow").lower()
+        if flow.startswith("xtls-rprx-vision"):
             proxy["flow"] = flow
+        encryption = vless_encryption(node.encryption)
+        if encryption:
+            proxy["encryption"] = encryption
         _apply_transport_options(proxy, node)
         _apply_tls_options(proxy, node, vless_or_vmess=True)
         return proxy
@@ -499,7 +569,9 @@ def node_to_clash_proxy(
             return None
         proxy["uuid"] = node.uuid
         proxy["alterId"] = int(node.extra.get("aid", 0) or 0)
-        proxy["cipher"] = str(node.extra.get("scy") or node.encryption or "auto")
+        # A VMess server takes any of the ciphers, so an unknown one can be replaced.
+        cipher = (_extra_text(node, "scy") or str(node.encryption or "")).lower()
+        proxy["cipher"] = cipher if cipher in VMESS_CIPHERS else "auto"
         _apply_transport_options(proxy, node)
         _apply_tls_options(proxy, node, vless_or_vmess=True)
         return proxy
@@ -541,7 +613,7 @@ def node_to_clash_proxy(
             return None
         proxy["cipher"] = cipher
         proxy["password"] = str(node.password or "")
-        plugin_name, plugin_opts = _parse_ss_plugin(node.plugin)
+        plugin_name, plugin_opts = shadowsocks_plugin(node.plugin)
         if plugin_name:
             proxy["plugin"] = plugin_name
         if plugin_opts:
@@ -557,10 +629,8 @@ def node_to_clash_proxy(
                 node.name or node.address,
             )
             return None
-        proxy["cipher"] = node.method
+        proxy.update(ssr_options(node))
         proxy["password"] = node.password
-        proxy["protocol"] = str(node.extra.get("protocol") or "origin")
-        proxy["obfs"] = str(node.extra.get("obfs") or node.plugin or "plain")
         protocol_param = _extra_value(node, "protocol-param", "protocol_param", "protoparam")
         obfs_param = _extra_value(node, "obfs-param", "obfs_param", "obfsparam")
         if protocol_param:
@@ -579,18 +649,28 @@ def node_to_clash_proxy(
             )
             return None
         proxy["password"] = node.password
-        for source_key, target_key in {
-            "ports": "ports",
-            "hop-interval": "hop-interval",
-            "up": "up",
-            "down": "down",
-            "obfs": "obfs",
-            "obfs-password": "obfs-password",
-            "fingerprint": "fingerprint",
-        }.items():
-            value = _extra_value(node, source_key)
-            if value is not None:
-                proxy[target_key] = value
+        # The core refuses the whole configuration over a port list, interval or pin it cannot read.
+        ports = hop_ports(_extra_value(node, "ports"))
+        if ports:
+            proxy["ports"] = ports
+        elif not proxy["port"]:
+            raise NodeValidationError("invalid_port", "Node port must be between 1 and 65535.")
+        hop_interval = "".join(str(_extra_value(node, "hop-interval") or "").split())
+        if re.fullmatch("[0-9]{1,9}(-[0-9]{1,9})?", hop_interval):
+            proxy["hop-interval"] = hop_interval
+        for key in ("up", "down"):
+            value = _extra_text(node, key)
+            if value:
+                proxy[key] = value
+        # The core knows two kinds of obfuscation, and needs a password for both.
+        obfs = _extra_text(node, "obfs").strip().lower()
+        obfs_password = _extra_text(node, "obfs-password")
+        if obfs in {"salamander", "gecko"} and obfs_password:
+            proxy["obfs"] = obfs
+            proxy["obfs-password"] = obfs_password
+        pin = _extra_value(node, "fingerprint", "pinSHA256")
+        if pin is not None:
+            proxy["fingerprint"] = certificate_pin(pin)
         if not _apply_alpn_options(proxy, node, logger):
             return None
         server_name = _safe_server_name(node.sni)
@@ -614,15 +694,8 @@ def node_to_clash_proxy(
         server_name = _safe_server_name(node.sni)
         if server_name:
             proxy["sni"] = server_name
-        for source_key, target_key in {
-            "client-fingerprint": "client-fingerprint",
-            "idle-session-check-interval": "idle-session-check-interval",
-            "idle-session-timeout": "idle-session-timeout",
-            "min-idle-session": "min-idle-session",
-        }.items():
-            value = _extra_value(node, source_key)
-            if value is not None:
-                proxy[target_key] = value
+        _apply_options(proxy, node, str, "client-fingerprint")
+        _apply_options(proxy, node, int, "idle-session-check-interval", "idle-session-timeout", "min-idle-session")
         if not _apply_alpn_options(proxy, node, logger):
             return None
         if "skip-cert-verify" in node.extra:
@@ -630,9 +703,9 @@ def node_to_clash_proxy(
         return proxy
 
     if protocol == "tuic":
-        token = _extra_value(node, "token")
+        token = _extra_text(node, "token")
         if token:
-            proxy["token"] = str(token)
+            proxy["token"] = token
         else:
             if not node.uuid or not node.password:
                 log_raw_diagnostic(
@@ -647,23 +720,17 @@ def node_to_clash_proxy(
         server_name = _safe_server_name(node.sni, _extra_value(node, "server_name"))
         if server_name:
             proxy["sni"] = server_name
-        for source_keys, target_key in [
-            (("ip",), "ip"),
-            (("heartbeat-interval", "heartbeat_interval"), "heartbeat-interval"),
-            (("disable-sni", "disable_sni"), "disable-sni"),
-            (("reduce-rtt", "reduce_rtt"), "reduce-rtt"),
-            (("request-timeout", "request_timeout"), "request-timeout"),
-            (("udp-relay-mode", "udp_relay_mode"), "udp-relay-mode"),
-            (("congestion-controller", "congestion_control", "congestion_controller"), "congestion-controller"),
-            (("bbr-profile", "bbr_profile"), "bbr-profile"),
-            (("max-udp-relay-packet-size", "max_udp_relay_packet_size"), "max-udp-relay-packet-size"),
-            (("fast-open", "fast_open"), "fast-open"),
-            (("max-open-streams", "max_open_streams"), "max-open-streams"),
-            (("version",), "version"),
-        ]:
-            value = _extra_value(node, *source_keys)
-            if value is not None:
-                proxy[target_key] = value
+        _apply_options(proxy, node, bool, "disable-sni", "reduce-rtt", "fast-open")
+        _apply_options(
+            proxy, node, int,
+            "heartbeat-interval", "request-timeout", "max-udp-relay-packet-size", "max-open-streams", "version",
+        )
+        _apply_options(proxy, node, str, "ip", "udp-relay-mode", "bbr-profile")
+        congestion = _extra_text(
+            node, "congestion-controller", "congestion_control", "congestion_controller", "congestion-control"
+        )
+        if congestion:
+            proxy["congestion-controller"] = congestion
         if not _apply_alpn_options(proxy, node, logger):
             return None
         if "skip-cert-verify" in node.extra:
@@ -683,8 +750,8 @@ def node_to_clash_proxy(
             proxy["sni"] = server_name
         if "skip-cert-verify" in node.extra:
             proxy["skip-cert-verify"] = _extra_bool(node.extra["skip-cert-verify"])
-        if node.extra.get("fingerprint"):
-            proxy["fingerprint"] = node.extra["fingerprint"]
+        if node.tls and node.extra.get("fingerprint"):
+            proxy["fingerprint"] = certificate_pin(node.extra["fingerprint"])
         return proxy
 
     if protocol == "socks5":
@@ -711,22 +778,7 @@ def node_to_clash_proxy(
         return proxy
 
     if protocol == "wireguard":
-        private_key = node.password or node.extra.get("private-key") or node.extra.get("private_key")
-        public_key = node.extra.get("public-key") or node.extra.get("public_key") or node.extra.get("peer-public-key")
-        if not private_key or not public_key:
-            log_raw_diagnostic(
-                logger,
-                "warning",
-                "Skipping WireGuard node %s without private/public key",
-                node.name or node.address,
-            )
-            return None
-        proxy["private-key"] = str(private_key)
-        proxy["public-key"] = str(public_key)
-        proxy["udp"] = True
-        preshared = node.extra.get("pre-shared-key") or node.extra.get("preshared-key") or node.extra.get("preshared_key")
-        if preshared:
-            proxy["pre-shared-key"] = str(preshared)
+        proxy.update(wireguard_options(node))
         allowed_ips = node.extra.get("allowed-ips") or node.extra.get("allowed_ips")
         if isinstance(allowed_ips, str):
             allowed_ips = [chunk.strip() for chunk in allowed_ips.split(",") if chunk.strip()]
@@ -734,23 +786,6 @@ def node_to_clash_proxy(
             proxy["allowed-ips"] = list(allowed_ips)
         else:
             proxy["allowed-ips"] = ["0.0.0.0/0", "::/0"]
-        ip = node.extra.get("ip") or node.extra.get("ipv4") or node.extra.get("address")
-        if ip:
-            proxy["ip"] = str(ip).split("/", 1)[0]
-        ipv6 = node.extra.get("ipv6")
-        if ipv6:
-            proxy["ipv6"] = str(ipv6).split("/", 1)[0]
-        reserved = node.extra.get("reserved")
-        if isinstance(reserved, str):
-            reserved = [chunk.strip() for chunk in reserved.split(",") if chunk.strip()]
-        if isinstance(reserved, list) and reserved:
-            parsed_reserved: list[Any] = []
-            for chunk in reserved:
-                try:
-                    parsed_reserved.append(int(chunk))
-                except (TypeError, ValueError):
-                    parsed_reserved.append(chunk)
-            proxy["reserved"] = parsed_reserved
         mtu = node.extra.get("mtu")
         if mtu is not None:
             try:
@@ -771,18 +806,11 @@ def node_to_clash_proxy(
         workers = node.extra.get("workers")
         if workers is not None:
             try:
-                proxy["workers"] = int(workers)
+                # A negative count crashes the core when it first uses the node, a huge one fills the memory.
+                if 0 < int(workers) <= 64:
+                    proxy["workers"] = int(workers)
             except (TypeError, ValueError):
                 pass
-        # AmneziaWG obfuscation parameters; Mihomo forwards them transparently.
-        for amnezia_key in ("jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4"):
-            value = node.extra.get(amnezia_key)
-            if value is None:
-                continue
-            try:
-                proxy[amnezia_key] = int(value)
-            except (TypeError, ValueError):
-                proxy[amnezia_key] = value
         return proxy
 
     return None

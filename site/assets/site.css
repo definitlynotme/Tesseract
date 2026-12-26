@@ -1,0 +1,547 @@
+/* ==========================================================================
+   Tesseract · website
+   The app's design language (ui/DESIGN.md, ui/css/tokens.css) carried to a page:
+   one light theme, a white plane, ink, one dark-blue accent, hairlines by role,
+   emphasis by type first, calm motion that lands and stops (nothing loops while
+   idle). The page is flat, like the app; its hierarchy is structural: one grid,
+   one left edge, a clear ladder of headings, and sections that each have their
+   own shape. The pictures are the app itself (assets/shots, cut from the UI's
+   design build in each language). Every font is served from assets/fonts.
+   ========================================================================== */
+
+/* ---- fonts (self-hosted, SIL OFL 1.1; licence texts beside them) ------------- */
+@font-face {
+  font-family: "Instrument Sans"; font-style: normal; font-weight: 400 700; font-display: swap;
+  src: url("fonts/instrument-sans-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Geist Mono"; font-style: normal; font-weight: 500; font-display: swap;
+  src: url("fonts/geist-mono-latin-500-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* the zh voice: a renamed subset of LXGW WenKai GB Screen cut to this page's voice words
+   (scripts/build_site_voice_font.py writes the file and this unicode-range) */
+@font-face {
+  font-family: "Tesseract Kai"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url("fonts/tesseract-kai-site.woff2") format("woff2");
+  unicode-range: U+4E2D, U+5EFA, U+6784;
+}
+
+/* ---- tokens (ui/css/tokens.css) ---------------------------------------------- */
+:root {
+  color-scheme: light;
+
+  --c-bg: #FFFFFF;
+  --c-well: #F2F3F5;
+  --c-surface: #FFFFFF;
+  --c-btn-hover: #F9F9FA;
+  --c-on-accent: #FFFFFF;
+  --c-on-accent-2: rgba(255, 255, 255, .84);
+  --c-line: rgba(21, 23, 26, .085);
+  --c-line-2: rgba(21, 23, 26, .13);
+  --c-line-3: rgba(21, 23, 26, .20);
+  --c-wash: rgba(21, 23, 26, .045);
+  --c-hover: rgba(21, 23, 26, .035);
+  --c-ink: #15171A;
+  --c-ink-2: #4F5560;
+  --c-ink-3: #646B78;
+  --c-ink-4: #A3A8B2;
+  --c-accent: #2B3A60;
+  --c-accent-hover: #263355;
+  --c-accent-press: #202B48;
+  --c-selection: rgba(43, 58, 96, .16);
+  --c-dot-off: #A7ACB5;
+  --c-err: #8C4E46;
+  --c-switch-off: #D9DCE1;
+  --c-switch-hover: #CDD1D7;
+  --c-ring-mute: #8F96A1;
+  --sh-pop: 0 0 0 1px rgba(21,23,26,.08), 0 4px 10px -4px rgba(21,23,26,.10), 0 14px 32px -12px rgba(21,23,26,.20);
+
+  /* type: the UI face, the brand face and the voice (the provisional word 构建中 / In the works) */
+  --font-sans: "Instrument Sans", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  --font-brand: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", "Instrument Sans", -apple-system, sans-serif;
+  --font-voice: "Sitka Text", Georgia, "Times New Roman", serif;
+  --voice-style: italic;
+  --voice-scale: 1;
+  --fw-medium: 500;
+  --fw-semi: 600;
+  --track-tight: -.022em;
+  --track-mark: .02em;
+
+  --r-xs: 4px;
+  --r-ctl: 6px;
+  --r-md: 8px;
+  --r-panel: 10px;
+
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+  /* springs (T.motion.SP): press k560 c46, settle k300 c34; no overshoot */
+  --spring: cubic-bezier(.2, .9, .25, 1);
+  --spring-dur: 300ms;
+  --settle: cubic-bezier(.2, .9, .25, 1);
+  --settle-dur: 460ms;
+  --dur-press: 0ms;
+  --dur-micro: 160ms;
+
+  --wrap: 1120px;
+  --gut: 32px;
+  --top-h: 64px;
+  --edge: max(var(--gut), calc(50% - var(--wrap) / 2));   /* the page's one left edge */
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --spring: linear(0, 0.0223, 0.0806, 0.1506, 0.2284, 0.3172, 0.3953, 0.4693, 0.5449, 0.6064, 0.6672, 0.7153, 0.7576, 0.7982, 0.8295, 0.8564, 0.8818, 0.9011, 0.9174, 0.9326, 0.944, 0.9536, 0.9624, 0.969, 0.9745, 0.9795, 0.9831, 0.9862, 0.989, 0.991, 0.9928, 0.9942, 0.9953, 0.9962, 0.997, 0.9975, 0.9981, 0.9984, 0.9987, 0.999, 1);
+    --spring-dur: 374ms;
+    --settle: linear(0, 0.0238, 0.0794, 0.1468, 0.2284, 0.3123, 0.3943, 0.4717, 0.5376, 0.6025, 0.6603, 0.7112, 0.7556, 0.7913, 0.8248, 0.8533, 0.8776, 0.8982, 0.9143, 0.929, 0.9414, 0.9517, 0.9602, 0.9668, 0.9728, 0.9777, 0.9818, 0.9852, 0.9877, 0.99, 0.9919, 0.9934, 0.9947, 0.9956, 0.9964, 0.9971, 0.9977, 0.9981, 0.9985, 0.9988, 1);
+    --settle-dur: 512ms;
+  }
+}
+/* per language (tokens.css §8): the CJK face after the Latin one; the voice in each script's
+   own hand (kai in Chinese, the UI face upright in Japanese and Korean, Sitka italic elsewhere) */
+:root:lang(zh) {
+  --font-sans: "Instrument Sans", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-voice: "Instrument Sans", "Tesseract Kai", KaiTi, STKaiti, "Kaiti SC", serif;
+  --voice-style: normal;
+  --voice-scale: 1.04;
+  --track-mark: .06em;
+}
+:root:lang(ja) {
+  --font-sans: "Instrument Sans", "Yu Gothic UI", "Hiragino Sans", "Meiryo UI", "Noto Sans JP", sans-serif;
+  --font-voice: var(--font-sans);
+  --voice-style: normal;
+  --track-mark: .04em;
+}
+:root:lang(ko) {
+  --font-sans: "Instrument Sans", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  --font-voice: var(--font-sans);
+  --voice-style: normal;
+}
+/* Russian: system faces throughout, so a line never mixes the Latin web font with a Cyrillic fallback */
+:root:lang(ru) {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-brand: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", -apple-system, sans-serif;
+}
+
+/* ---- base ---------------------------------------------------------------------- */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; background: var(--c-bg); scroll-padding-top: var(--top-h); }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+body {
+  margin: 0; background: var(--c-bg); color: var(--c-ink);
+  font-family: var(--font-sans); font-size: 15px; line-height: 1.7; font-weight: 400;
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; font-synthesis: none;
+  overflow-x: clip;
+}
+:root:lang(zh) body, :root:lang(ja) body { word-spacing: .12em; }
+h1, h2, h3, p, ul { margin: 0; padding: 0; }
+ul { list-style: none; }
+a { color: inherit; text-decoration: none; }
+button { font: inherit; color: inherit; letter-spacing: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: inherit; -webkit-tap-highlight-color: transparent; }
+svg { display: block; }
+::selection { background: var(--c-selection); }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 2px; }
+main:focus-visible { outline: none; }
+[hidden] { display: none !important; }
+.voice { font-family: var(--font-voice); font-style: var(--voice-style); font-weight: 400; font-size: calc(1em * var(--voice-scale)); }
+.wrap { width: 100%; max-width: calc(var(--wrap) + 2 * var(--gut)); margin: 0 auto; padding: 0 var(--gut); }
+
+/* any language but the markup's waits for its words (boot.js sets .lx, site.js clears it) */
+.lx body { visibility: hidden; }
+
+.skip {
+  position: fixed; left: 12px; top: -48px; z-index: 100; height: 36px; display: inline-flex; align-items: center;
+  padding: 0 14px; border-radius: var(--r-ctl); background: var(--c-accent); color: var(--c-on-accent); font-size: 13px; font-weight: var(--fw-medium);
+  transition: top var(--dur-micro) var(--ease-out);
+}
+.skip:focus-visible { top: 12px; }
+
+/* ---- press (components.css): lands on the next frame, springs back without overshoot ---- */
+.btn, .top-a, .lang-b, .brand, .tlink {
+  transition-property: background-color, box-shadow, color, scale;
+  transition-duration: var(--dur-micro), var(--dur-micro), 320ms, var(--spring-dur);
+  transition-timing-function: var(--ease-out), var(--ease-out), var(--ease-out), var(--spring);
+}
+.btn:active, .top-a:active, .lang-b:active, .brand:active, .tlink:active {
+  scale: var(--press, .965);
+  transition-duration: var(--dur-press);
+}
+
+/* ---- the top bar ----------------------------------------------------------------------- */
+.top {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 40; height: var(--top-h);
+  background: var(--c-bg); box-shadow: inset 0 -1px 0 transparent; transition: box-shadow 240ms var(--ease-out);
+}
+.top.is-solid { box-shadow: inset 0 -1px 0 var(--c-line); }
+.top-in { height: 100%; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 var(--edge); }
+.brand { display: inline-flex; align-items: center; gap: 10px; height: 36px; padding: 0 8px; margin-left: -8px; border-radius: var(--r-md); --press: .97; }
+.brand:hover { background: var(--c-wash); }
+.brand-mark { width: 24px; height: 24px; flex: none; overflow: visible; }
+.brand-mark path { fill: none; stroke: var(--c-ink); stroke-width: 5.6; stroke-linecap: round; stroke-linejoin: round; }
+.brand-dot { fill: var(--c-accent); }
+.wordmark { font-family: var(--font-brand); font-weight: var(--fw-semi); font-size: 16px; line-height: 1; letter-spacing: -.005em; }
+.top-r { display: flex; align-items: center; gap: 2px; margin-right: -10px; }
+.top-a { height: 32px; display: inline-flex; align-items: center; padding: 0 10px; border-radius: var(--r-md); font-size: 13px; color: var(--c-ink-2); --press: .96; }
+.top-a:hover { background: var(--c-wash); color: var(--c-ink); }
+
+/* the language menu (components.css .select / .menu) */
+.lang { position: relative; }
+.lang-b { height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px 0 10px; border-radius: var(--r-md); font-size: 13px; color: var(--c-ink-2); --press: .96; }
+.lang-b:hover, .lang-b[aria-expanded="true"] { background: var(--c-wash); color: var(--c-ink); }
+.lang-chev { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; transition: rotate 220ms var(--ease-out); }
+.lang-b[aria-expanded="true"] .lang-chev { rotate: 180deg; }
+.lang-menu {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; min-width: 200px; padding: 5px;
+  background: var(--c-surface); border-radius: var(--r-panel); box-shadow: var(--sh-pop); transform-origin: top right;
+}
+.lang-menu.is-in { animation: menu-in 180ms var(--ease-out) both; }
+@keyframes menu-in { from { opacity: 0; scale: .97; translate: 0 -4px; } to { opacity: 1; scale: 1; translate: none; } }
+.lang-o {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 32px; padding: 0 10px;
+  border-radius: var(--r-ctl); font-size: 13px; color: var(--c-ink); cursor: pointer; user-select: none;
+}
+.lang-o.is-hl { background: var(--c-well); }
+.lang-o::after { content: ""; width: 14px; height: 14px; flex: none; }
+.lang-o[aria-selected="true"]::after {
+  background: var(--c-accent);
+  -webkit-mask: var(--m-check) center / 14px no-repeat; mask: var(--m-check) center / 14px no-repeat;
+}
+:root { --m-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12.6L10 16.4L18 8.2'/%3E%3C/svg%3E"); }
+
+/* ---- buttons (components.css §6.1) ---------------------------------------------- */
+.btn {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 38px; padding: 0 16px; border-radius: var(--r-md);
+  font-size: 14px; line-height: 1; font-weight: var(--fw-medium); white-space: nowrap;
+  color: var(--c-ink); background: var(--c-surface); box-shadow: inset 0 0 0 1px var(--c-line-2);
+}
+.btn:hover { background: var(--c-btn-hover); box-shadow: inset 0 0 0 1px var(--c-line-3); }
+.btn:active { background: var(--c-well); }
+.btn-primary { color: var(--c-on-accent); background: var(--c-accent); box-shadow: none; }
+.btn-primary:hover { background: var(--c-accent-hover); box-shadow: none; }
+.btn-primary:active { background: var(--c-accent-press); }
+.btn-quiet { box-shadow: none; background: transparent; color: var(--c-ink-2); }
+.btn-quiet:hover { background: var(--c-wash); box-shadow: none; color: var(--c-ink); }
+.btn-lg { height: 46px; padding: 0 22px; font-size: 15px; }
+.btn .ic { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.btn .ic-out { width: 16px; height: 16px; margin-right: -4px; transition: translate 200ms var(--ease-out); }
+.btn:hover .ic-out { translate: 1px -1px; }
+.btn-sub { margin-left: 2px; font-weight: 400; color: var(--c-on-accent-2); font-variant-numeric: tabular-nums; word-spacing: normal; }
+.tlink { color: var(--c-ink-2); border-radius: var(--r-xs); --press: .97; }
+.tlink:hover { color: var(--c-ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; text-decoration-color: var(--c-line-3); }
+
+/* ---- the opening ------------------------------------------------------------------------
+   The name and what it is, centred under the bar; below them the mark at the scale of the page,
+   and the app's own window, which comes up out of the passage (site.js places and plays all of
+   it). Without script, or with reduced motion, the window simply stands under the words. */
+.pass { position: relative; }
+.js .pass { height: 280vh; height: 280svh; }
+.stage { position: relative; background: var(--c-bg); padding: calc(var(--top-h) + 72px) var(--gut) 0; }
+.js .stage { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; padding: 0; }
+.geo { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.geo path { fill: none; stroke: var(--c-ink); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.geo .wall, .geo .open { stroke-dasharray: 1 1; stroke-dashoffset: 1; }
+.light {
+  position: absolute; left: 0; top: 0; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%;
+  background: var(--c-accent); translate: var(--lx, 50vw) var(--ly, 60vh); scale: var(--ls, 1); opacity: var(--lo, 0);
+}
+html:not(.js) .geo, html:not(.js) .light, html:not(.js) .cue { display: none; }
+
+.hero { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.js .hero { position: absolute; left: 0; right: 0; top: var(--hero-top, calc(var(--top-h) + 9vh)); padding: 0 var(--gut); }
+.hero-t { font-family: var(--font-brand); font-weight: var(--fw-semi); font-size: clamp(56px, 7.6vw, 112px); line-height: .95; letter-spacing: -.026em; }
+.hero-s { margin-top: clamp(16px, 1.6vw, 22px); font-size: 14px; line-height: 20px; font-weight: var(--fw-medium); color: var(--c-ink-3); letter-spacing: .08em; }
+:root:lang(zh) .hero-s, :root:lang(ja) .hero-s, :root:lang(ko) .hero-s { letter-spacing: .24em; margin-right: -.24em; }
+.hero-l { margin-top: clamp(14px, 1.4vw, 20px); max-width: 34em; font-size: clamp(17px, 1.45vw, 21px); line-height: 1.6; color: var(--c-ink-2); text-wrap: balance; }
+.hero-a { margin-top: clamp(28px, 3vw, 40px); display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.hero-m { margin-top: 14px; font-size: 12px; line-height: 16px; color: var(--c-ink-3); font-variant-numeric: tabular-nums; }
+.js .hero > * { animation: rise 600ms var(--ease-out) both; }
+.js .hero > :nth-child(2) { animation-delay: 70ms; }
+.js .hero > :nth-child(3) { animation-delay: 140ms; }
+.js .hero > :nth-child(4) { animation-delay: 210ms; }
+.js .hero > :nth-child(5) { animation-delay: 280ms; }
+@keyframes rise { from { opacity: 0; translate: 0 10px; } to { opacity: 1; translate: none; } }
+@keyframes fade-in { from { opacity: 0; } }
+
+/* the window: the overview, as the app draws it, in the visitor's language */
+.window {
+  margin: clamp(56px, 8vh, 88px) auto 0; width: min(1120px, 100%); aspect-ratio: 8 / 5;
+  border-radius: 12px; overflow: hidden; background: var(--c-surface);
+  box-shadow: 0 0 0 1px var(--c-line-2), 0 12px 28px -18px rgba(21,23,26,.20), 0 40px 96px -40px rgba(21,23,26,.34);
+}
+.window img { display: block; width: 100%; height: 100%; }
+.js .window { position: absolute; left: 0; top: 0; margin: 0; width: var(--ww, 1120px); height: var(--wh, 700px); transform-origin: 0 0; opacity: 0; will-change: transform, opacity; }
+.cue { position: absolute; left: var(--px, 50%); bottom: 22px; width: 14px; height: 14px; margin-left: -7px; fill: none; stroke: var(--c-ink-3); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.js .cue { animation: fade-in 700ms var(--ease-out) 1500ms both; }
+.cue.is-gone { visibility: hidden; }
+
+/* a wide window: the words on the page's left edge, the passage on the right, the height of the window */
+@media (min-width: 900px) {
+  .js:not(.still) .hero { left: var(--edge); right: auto; width: min(560px, 46vw); padding: 0; align-items: flex-start; text-align: left; }
+  .js:not(.still) .hero-t { margin-left: -.04em; }
+  .js:not(.still) .hero-s { margin-right: 0; }
+  .js:not(.still) .hero-l { text-wrap: pretty; }
+  .js:not(.still) .hero-a { justify-content: flex-start; }
+}
+
+/* reduced motion: no passage; the words, then the window under them */
+.js.still .pass { height: auto; }
+.js.still .stage { position: relative; height: auto; overflow: visible; padding: calc(var(--top-h) + 72px) var(--gut) 0; }
+.js.still .geo, .js.still .light, .js.still .cue { display: none; }
+.js.still .hero { position: relative; top: auto; padding: 0; }
+.js.still .window { position: relative; margin: clamp(56px, 8vh, 88px) auto 0; width: min(1120px, 100%); height: auto; opacity: 1; transform: none; }
+
+/* ---- sections: one left edge, a kicker, a heading, then the section's own shape --------------- */
+.sec { padding-top: clamp(120px, 16vh, 184px); }
+.kicker { font-size: 12px; line-height: 16px; font-weight: var(--fw-semi); letter-spacing: var(--track-mark); color: var(--c-ink-3); }
+.h2 { margin-top: 14px; font-size: clamp(30px, 3.4vw, 46px); line-height: 1.2; font-weight: var(--fw-medium); letter-spacing: var(--track-tight); text-wrap: balance; }
+.h3 { margin-top: 10px; font-size: clamp(21px, 1.9vw, 26px); line-height: 1.35; font-weight: var(--fw-medium); letter-spacing: -.014em; text-wrap: balance; }
+.h4 { margin-top: 22px; font-size: 16px; line-height: 1.4; font-weight: var(--fw-semi); letter-spacing: -.005em; }
+:root:lang(zh) :is(.h2, .h3, .h4), :root:lang(ja) :is(.h2, .h3, .h4), :root:lang(ko) :is(.h2, .h3, .h4) { letter-spacing: 0; }
+/* Chinese lines break at their commas, not inside a phrase (anywhere, only if a run cannot fit) */
+:root:lang(zh) :is(.hero-l, .h2, .h3) { word-break: keep-all; overflow-wrap: anywhere; }
+.body { margin-top: 18px; max-width: 30em; font-size: 16px; line-height: 1.85; color: var(--c-ink-2); }
+.note { margin-top: 6px; max-width: 32em; font-size: 15px; line-height: 1.75; color: var(--c-ink-2); }
+.head { max-width: 44em; }
+
+/* a piece of the app: cut from its pages at 2x, framed by a hairline and a soft shadow */
+.shot {
+  margin: 0; border-radius: 12px; overflow: hidden; background: var(--c-surface);
+  box-shadow: 0 0 0 1px var(--c-line), 0 2px 6px -4px rgba(21,23,26,.10), 0 22px 56px -32px rgba(21,23,26,.30);
+}
+.shot img { display: block; width: 100%; height: auto; }
+/* an overlay of the app (the palette, the letter) carries its own shadow: shown as it is */
+.float { margin: 0; }
+.float img { display: block; width: 100%; height: auto; }
+
+/* the tiers: the page itself, and under each tab what that tier is */
+.shot-wide { margin-top: 48px; }
+.roles { margin-top: 28px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 2.4%; padding: 0 1.6%; }
+.role { position: relative; display: flex; flex-direction: column; gap: 6px; padding-top: 18px; }
+/* a hairline over each tier; the order lights it Vanguard, Sentinel, Bastion, and settles on the first */
+.role::before, .role::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; border-radius: 1px; }
+.role::before { background: var(--c-line); }
+.role::after { background: var(--c-accent); transform-origin: left center; scale: 0 1; transition: scale 620ms var(--settle), opacity 420ms var(--ease-out); }
+.role.is-lit::after { scale: 1 1; }
+.role.is-past::after { scale: 1 1; opacity: .28; }
+.role-n { font-size: 15px; line-height: 1.4; font-weight: var(--fw-semi); color: var(--c-ink); }
+:root:lang(ru) .role-n { font-family: "Instrument Sans", var(--font-sans); }
+.role-d { font-size: 15px; line-height: 1.7; color: var(--c-ink-2); }
+
+/* words on one side, a picture on the other */
+.split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(40px, 7vw, 112px); align-items: center; }
+.split-rev { grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); }
+.split-rev .split-text { order: 2; }
+
+/* falling back: two stills of the fallback order, and a switch for Vanguard */
+.shot-deck { position: relative; width: 100%; max-width: 500px; justify-self: end; }
+.shot-deck .deck-b { position: absolute; inset: 0; opacity: 0; transition: opacity 460ms var(--ease-out); }
+.shot-deck.is-down .deck-b { opacity: 1; }
+.fall-ctl { margin-top: 32px; display: inline-flex; align-items: center; gap: 12px; height: 48px; padding: 0 14px 0 16px; border-radius: var(--r-panel); box-shadow: inset 0 0 0 1px var(--c-line-2); }
+.fall-n { font-size: 15px; font-weight: var(--fw-semi); }
+.fall-st { min-width: 5.5em; font-size: 14px; color: var(--c-ink-3); transition: color 260ms var(--ease-out); }
+.fall-ctl.is-down .fall-st { color: var(--c-err); }
+.switch {
+  position: relative; flex: none; width: 34px; height: 20px; border-radius: 999px;
+  background: var(--c-switch-off); box-shadow: inset 0 0 0 1px rgba(21,23,26,.22);
+  transition: background-color var(--dur-micro) var(--ease-out);
+}
+.switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 999px; background: var(--c-surface);
+  box-shadow: 0 1px 2px rgba(21,23,26,.22), 0 0 0 1px rgba(21,23,26,.38); transform-origin: 0 50%;
+  transition: translate var(--spring-dur) var(--spring), scale 140ms var(--ease-out);
+}
+.switch:hover { background: var(--c-switch-hover); }
+.switch[aria-checked="true"] { background: var(--c-accent); box-shadow: none; }
+.switch[aria-checked="true"]:hover { background: var(--c-accent-hover); }
+.switch[aria-checked="true"]::after { translate: 14px 0; transform-origin: 100% 50%; box-shadow: 0 1px 2px rgba(21,23,26,.22), 0 0 0 .5px rgba(21,23,26,.06); }
+.switch:active::after { scale: 1.2 1; }
+
+/* two watches side by side, each picture in a frame of the same shape */
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(40px, 6vw, 88px); align-items: start; }
+.pair .shot { aspect-ratio: 2 / 1; display: grid; place-items: center; margin-bottom: 32px; }
+.pair .shot img { width: 100%; max-width: 100%; height: auto; }   /* site.js draws both at one scale */
+
+/* traffic capture over routing: two cuts of the settings page */
+.stack { display: grid; gap: 16px; }
+
+/* the protocols: the names, set as type */
+.proto { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.proto .body { max-width: none; }
+.proto-list {
+  margin-top: 44px; max-width: 980px; display: flex; flex-wrap: wrap; justify-content: center; gap: 12px clamp(22px, 2.8vw, 40px);
+  font-family: "Instrument Sans", var(--font-sans); font-size: clamp(22px, 2.7vw, 36px); line-height: 1.25; font-weight: var(--fw-medium); letter-spacing: -.02em; color: var(--c-ink);
+}
+.proto-list li:nth-child(3n + 2) { color: var(--c-ink-3); }
+/* the names arrive one after another when the band comes into view */
+.js .proto-list li { opacity: 0; translate: 0 14px; transition: opacity 520ms var(--ease-out), translate 700ms var(--settle); transition-delay: calc(var(--n, 0) * 55ms + 200ms); }
+.js .proto.is-in .proto-list li { opacity: 1; translate: none; }
+
+/* ---- Bastion: candidates come down from the sources, each is tried at the line, the ones that
+   work settle into the pool (site.js draws the dots; the words are the app's own) ------------ */
+.harvest { position: relative; margin: 0; width: 100%; max-width: 540px; justify-self: end; aspect-ratio: 1 / 1.02; }
+.hv-srcs { position: absolute; left: 0; right: 0; top: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.hv-src {
+  justify-self: center; max-width: 100%; height: 28px; display: inline-flex; align-items: center; padding: 0 12px; border-radius: var(--r-ctl);
+  background: var(--c-well); font-size: 13px; line-height: 1; color: var(--c-ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: background-color 260ms var(--ease-out), color 260ms var(--ease-out);
+}
+.hv-src.is-on { background: #E9ECF2; color: var(--c-ink); }
+.hv-cv { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; pointer-events: none; }   /* over the pool: its dots land inside it */
+.hv-srcs, .hv-gate, .hv-again { z-index: 2; }
+.hv-gate { position: absolute; right: 0; top: var(--gate-y, 46%); translate: 0 -100%; padding-bottom: 8px; font-size: 12px; line-height: 16px; color: var(--c-ink-3); }
+.hv-pool { position: absolute; left: 0; right: 0; bottom: 0; height: 36%; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--c-line-2); background: var(--c-surface); }
+.hv-head { position: absolute; left: 20px; top: 16px; display: flex; align-items: baseline; gap: 10px; }
+.hv-name { font-size: 15px; line-height: 20px; font-weight: var(--fw-semi); color: var(--c-ink); }
+.hv-state { font-size: 13px; color: var(--c-ink-3); }
+.hv-state.is-ready { color: var(--c-ink-2); }
+.hv-count { position: absolute; right: 20px; top: 10px; display: flex; align-items: baseline; gap: 6px; font-size: 13px; color: var(--c-ink-3); }
+.hv-n { display: inline-block; min-width: 1.2em; text-align: right; font-size: 26px; line-height: 32px; font-weight: var(--fw-semi); color: var(--c-ink); font-variant-numeric: tabular-nums; }
+.hv-n.is-bump { animation: hv-bump 260ms var(--ease-out); }
+@keyframes hv-bump { 40% { translate: 0 -2px; } }
+.hv-min { position: absolute; left: 20px; bottom: 14px; font-size: 12px; line-height: 16px; color: var(--c-ink-4); transition: color 320ms var(--ease-out); }
+.hv-min.is-met { color: var(--c-ink-2); }
+.hv-min-n { font-variant-numeric: tabular-nums; }
+.hv-again { position: absolute; right: 0; bottom: -34px; font-size: 13px; line-height: 20px; opacity: 0; visibility: hidden; transition: opacity 360ms var(--ease-out), visibility 0s linear 360ms; }
+.hv-again.is-shown { opacity: 1; visibility: visible; transition: opacity 360ms var(--ease-out), visibility 0s; }
+/* the app's own word for it, beside each picture */
+.bastion-ui { margin-top: clamp(72px, 9vw, 112px); display: grid; grid-template-columns: minmax(0, 772fr) minmax(0, 429fr); gap: clamp(24px, 3vw, 40px); align-items: start; }
+.b-ui .note { margin-top: 16px; }
+
+/* the languages: the letter, in the language the visitor picks */
+.langs { margin-top: 28px; display: flex; flex-wrap: wrap; gap: 8px; max-width: 30em; }
+.lang-c {
+  height: 32px; display: inline-flex; align-items: center; padding: 0 12px; border-radius: 999px;
+  font-size: 13px; color: var(--c-ink-2); box-shadow: inset 0 0 0 1px var(--c-line-2);
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), box-shadow var(--dur-micro) var(--ease-out), scale var(--spring-dur) var(--spring);
+}
+.lang-c:hover { color: var(--c-ink); box-shadow: inset 0 0 0 1px var(--c-line-3); }
+.lang-c:active { scale: .96; transition-duration: 0ms; }
+.lang-c[aria-checked="true"] { background: var(--c-accent); color: var(--c-on-accent); box-shadow: none; }
+.letter { width: 100%; max-width: 540px; justify-self: center; }
+.letter img { transition: opacity 260ms var(--ease-out); }
+.letter.is-loading img { opacity: .4; }
+
+/* the small things: the palette beside the latency limit and the notices */
+.craft { margin-top: 48px; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(32px, 5vw, 72px); align-items: start; }
+.craft-col { display: grid; gap: clamp(40px, 5vw, 64px); }
+
+/* ---- questions: the heading on the left, the answers in one column of hairlines ------------- */
+.faq-grid { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: clamp(40px, 7vw, 112px); align-items: start; }
+.faq-list { box-shadow: inset 0 1px 0 var(--c-line-2); }
+.qa { box-shadow: inset 0 -1px 0 var(--c-line); }
+.qa-q {
+  display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 64px; padding: 18px 0;
+  font-size: 17px; line-height: 1.45; font-weight: var(--fw-medium); color: var(--c-ink); cursor: pointer; list-style: none;
+  transition: color var(--dur-micro) var(--ease-out);
+}
+.qa-q::-webkit-details-marker { display: none; }
+.qa-q:hover { color: var(--c-ink-2); }
+.qa-q:focus-visible { outline-offset: 4px; border-radius: var(--r-xs); }
+.qa-chev { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--c-ink-3); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; transition: rotate 260ms var(--ease-out); }
+.qa[open] .qa-chev { rotate: 180deg; }
+.qa-a { max-width: 36em; padding: 0 40px 24px 0; font-size: 15px; line-height: 1.85; color: var(--c-ink-2); }
+.qa[open] .qa-a { animation: rise 360ms var(--ease-out) both; }
+
+/* ---- download: one table, a row per platform -------------------------------------------- */
+.get-rel { margin-top: 10px; font-size: 14px; color: var(--c-ink-3); font-variant-numeric: tabular-nums; }
+.plats { margin-top: 44px; box-shadow: inset 0 1px 0 var(--c-line-2); }
+.plat {
+  display: grid; grid-template-columns: minmax(120px, 220px) minmax(0, 1fr) auto; align-items: center; column-gap: 24px;
+  min-height: 72px; padding: 14px 0; box-shadow: inset 0 -1px 0 var(--c-line);
+}
+.plat-n { font-size: 20px; line-height: 1.3; font-weight: var(--fw-semi); letter-spacing: -.012em; color: var(--c-ink-3); }
+.plat.is-ready { min-height: 96px; }
+.plat.is-ready .plat-n { font-size: 24px; color: var(--c-ink); }
+.plat-req { font-size: 14px; color: var(--c-ink-2); }
+.plat-act { display: flex; align-items: center; justify-content: flex-end; gap: 20px; }
+.plat-alt { font-size: 13px; white-space: nowrap; }
+.plat-size { color: var(--c-ink-3); font-variant-numeric: tabular-nums; }
+.get-links { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 6px 24px; font-size: 13px; }
+/* not built yet: said in the voice beside a dashed ring (the 待检查 mark) */
+.st { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; line-height: 18px; white-space: nowrap; color: var(--c-ink-3); }
+.st::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.st-soon::before {
+  background: repeating-conic-gradient(var(--c-ring-mute) 0 40deg, transparent 40deg 90deg);
+  -webkit-mask: radial-gradient(circle, transparent 2.4px, #000 2.6px); mask: radial-gradient(circle, transparent 2.4px, #000 2.6px);
+}
+
+/* ---- footer ------------------------------------------------------------------------------ */
+.foot { margin-top: clamp(128px, 18vh, 200px); padding: 28px 0 40px; box-shadow: inset 0 1px 0 var(--c-line); }
+.foot-in { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; }
+.foot-a { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--c-ink-2); }
+.foot-mark { width: 18px; height: 18px; overflow: visible; }
+.foot-mark path { fill: none; stroke: var(--c-ink); stroke-width: 5.6; stroke-linecap: round; stroke-linejoin: round; }
+.foot-mark circle { fill: var(--c-accent); }
+.foot-sep { color: var(--c-ink-4); }
+.foot-links { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 13px; }
+
+/* reveal, once, as a block comes into view (the app's page entrance: ≤ 400 ms of stagger) */
+.js [data-reveal] { opacity: 0; translate: 0 26px; transition: opacity 760ms var(--ease-out), translate 1000ms var(--settle), scale 1000ms var(--settle); transition-delay: var(--rd, 0ms); }
+.js [data-reveal].is-in { opacity: 1; translate: none; }
+/* pictures come up from a little smaller; words arrive line by line */
+.js :is(.shot, .float, .harvest)[data-reveal] { scale: .965; }
+.js :is(.shot, .float, .harvest)[data-reveal].is-in { scale: 1; }
+.js :is(.split-text, .head, .get-head, .faq-head)[data-reveal] { opacity: 1; translate: none; }
+.js :is(.split-text, .head, .get-head, .faq-head)[data-reveal] > * { opacity: 0; translate: 0 18px; transition: opacity 700ms var(--ease-out), translate 900ms var(--settle); }
+.js :is(.split-text, .head, .get-head, .faq-head)[data-reveal].is-in > * { opacity: 1; translate: none; }
+.js :is(.split-text, .head, .get-head, .faq-head)[data-reveal] > :nth-child(2) { transition-delay: 90ms; }
+.js :is(.split-text, .head, .get-head, .faq-head)[data-reveal] > :nth-child(3) { transition-delay: 180ms; }
+.js :is(.split-text, .head, .get-head, .faq-head)[data-reveal] > :nth-child(4) { transition-delay: 270ms; }
+.js :is(.split-text, .head, .get-head, .faq-head)[data-reveal] > :nth-child(5) { transition-delay: 360ms; }
+
+/* ---- narrower windows ------------------------------------------------------------------ */
+@media (max-width: 1023px) {
+  .hide-md { display: none; }
+}
+@media (max-width: 899px) {
+  .faq-grid, .split, .split-rev, .pair, .craft { grid-template-columns: minmax(0, 1fr); }
+  .split-rev .split-text { order: 0; }
+  .faq-grid { gap: 32px; }
+  .split { gap: 48px; }
+  .shot-deck { justify-self: start; }
+  .letter { justify-self: start; }
+  .roles { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 28px; column-gap: 32px; padding: 0; }
+  .harvest { justify-self: start; }
+  .bastion-ui { grid-template-columns: minmax(0, 1fr); gap: 40px; }
+}
+@media (max-width: 767px) {
+  :root { --gut: 20px; --top-h: 56px; }
+  .hide-sm { display: none; }
+  .js .pass { height: 210vh; height: 210svh; }
+  .light { width: 10px; height: 10px; margin: -5px 0 0 -5px; }
+  .roles { grid-template-columns: minmax(0, 1fr); row-gap: 18px; }
+  .shot-wide { margin-top: 36px; }
+  .pair .shot { margin-bottom: 24px; }
+  .proto-list { margin-top: 32px; }
+  .harvest { aspect-ratio: 1 / 1.16; }
+  .hv-src { height: auto; min-height: 26px; padding: 5px 8px; font-size: 12px; line-height: 1.25; white-space: normal; text-align: center; overflow: visible; }
+  .hv-head { left: 16px; top: 14px; }
+  .hv-count { right: 16px; }
+  .hv-min { left: 16px; }
+  .hero-a .btn-primary { flex: 1 1 100%; }
+  .hero-a .btn-quiet { padding: 0 14px; }
+  .plat { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "n act" "req req"; row-gap: 4px; padding: 16px 0; }
+  .plat-n { grid-area: n; }
+  .plat-req { grid-area: req; }
+  .plat-req:empty { display: none; }
+  .plat-act { grid-area: act; }
+  .plat.is-ready { grid-template-areas: "n n" "req req" "act act"; }
+  .plat.is-ready .plat-act { justify-content: flex-start; flex-wrap: wrap; row-gap: 16px; margin-top: 14px; }
+  .plat.is-ready .plat-act .btn { flex: 1 1 100%; height: 46px; font-size: 15px; }
+  .foot-in { flex-direction: column; align-items: flex-start; }
+}
+@media (max-width: 359px) {
+  .top-in { gap: 8px; }
+  .top-a { padding: 0 8px; }
+  .lang-b { padding: 0 6px 0 8px; }
+}
+
+/* ---- reduced motion: final states at once (base.css) ------------------------------------ */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important; transition-delay: 0ms !important;
+  }
+  .js [data-reveal], .js [data-reveal] > *, .js .proto-list li { opacity: 1; translate: none; scale: none; }
+}

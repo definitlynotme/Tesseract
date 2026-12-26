@@ -62,9 +62,9 @@ $destinationRoot = Assert-UnderRepo (Resolve-RepoPath $OutputDir)
 New-Item -ItemType Directory -Path $destinationRoot -Force | Out-Null
 $downloads = @(
     @{
-        Name = "mihomo-v1.19.34-source.zip"
-        Uri = "https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.34.zip"
-        Sha256 = "ecc4755c1fcb1826e883fe670d41dc5a214d734ffbe8b44b96fa84283c4a94d4"
+        Name = "mihomo-v1.19.36-source.zip"
+        Uri = "https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.36.zip"
+        Sha256 = "fad45cd58fb5f1633daada332d7441a2f8235f7ae0183261ca80acadd2297f1c"
     },
     @{
         Name = "pyside-setup-6.11.0-source.tar.xz"

@@ -19,7 +19,7 @@ def _sample_tier1_node():
     node = parse_node_uri(
         "vless://11111111-1111-1111-1111-111111111111@example.com:443"
         "?encryption=none&flow=xtls-rprx-vision&security=reality"
-        "&type=tcp&pbk=test-public-key&sid=abcd&sni=www.microsoft.com&fp=chrome#VPS",
+        "&type=tcp&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd&sni=www.microsoft.com&fp=chrome#VPS",
         source="test",
         tier="tier1",
     )

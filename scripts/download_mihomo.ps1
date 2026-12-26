@@ -1,11 +1,11 @@
 [CmdletBinding()]
 param(
-    [string] $Version = "1.19.34",
+    [string] $Version = "1.19.36",
     [ValidateSet("v1", "v2", "v3")]
     [string] $CpuLevel = "v1",
     [string] $DownloadUrl = "",
-    [string] $MihomoArchiveSha256 = "703e325bfeee582f874b06d054eaae55ab7c194645d1835411685aafa85da5ea",
-    [string] $MihomoBinarySha256 = "513ec525d782e29e00dd92b25f25623b3811a9b2fc5c51d95e1190bcc7fa0d3c",
+    [string] $MihomoArchiveSha256 = "a8d1ed596cf647bcc6075a4b277c75b5a11335e4c8d894efc3d663c412f99da1",
+    [string] $MihomoBinarySha256 = "2f36ba5c4168001334f949a3017a6baed7a31dafe106a0d5ac3f492eb1cebcad",
     [string] $OutputPath = "bin\mihomo.exe",
     [string] $WintunOutputPath = "bin\wintun.dll",
     [string] $WintunVersion = "0.14.1",

@@ -117,7 +117,7 @@ Bastion 叶子（11-02）：Core 以稳定名（`名字·摘要`，`tiers.tier3.
 
 ### 5.3 `tiers.summary`
 
-**来源**：运行时精简层级/池快照及已发布 route；运行中最多 1 Hz 采集，有 `rev` 变化才推，停止时推一次。`data` 为 `carrier:'vanguard'|'sentinel'|'bastion'|'gateway'|null`、`offline_reason:str?`、`order:[tier_id,…]`（四层全集，含 `gateway`，共 4 项：默认 vanguard、sentinel、bastion、gateway，有承载层时承载层移到首位；T-P4-C1）、`degraded:bool`、`fallback:bool`、`tiers:{vanguard,sentinel,bastion,gateway}`（每层 `{enabled:bool,total:int,usable:int}`，`0 <= usable <= total`）、`pool:{usable:int,total:int}`。可用数必须由运行时按延迟策略计算，页面不得重跑原型 `usable()/recount()`。Bastion 计自动池，`pool` 计自有和订阅节点，不把 Bastion 混入。
+**来源**：运行时精简层级/池快照及已发布 route；运行中最多 1 Hz 采集，有 `rev` 变化才推，停止时推一次。`data` 为 `carrier:'vanguard'|'sentinel'|'bastion'|'gateway'|null`、`offline_reason:str?`、`order:[tier_id,…]`（四层全集，含 `gateway`，共 4 项：默认 vanguard、sentinel、bastion、gateway，有承载层时承载层移到首位；T-P4-C1）、`degraded:bool`、`fallback:bool`、`tiers:{vanguard,sentinel,bastion,gateway}`（每层 `{enabled:bool,total:int,usable:int}`，`0 <= usable <= total`）、`pool:{usable:int,total:int}`。可用数必须由运行时按延迟策略计算，页面不得重跑原型 `usable()/recount()`。Bastion 计自动池，`pool` 计自有和订阅节点，不把 Bastion 混入。自动刷新（Sentinel；选中 Gateway 时的 Gateway）先换上新取回、尚未检测的节点，再检测：这一轮结束前，该层的 `total`/`usable` 仍按换掉的节点计（`pool`、`degraded` 随之），结束时换成新的数；换掉的节点里没有可用的，就直接按新节点计。
 
 **v1 增补（T-P4-C2 第 3、7 项，不升 proto）**：每层另有两个可省略字段，层对象之外的键仍是闭集（帧校验 `unknown:tiers.summary.tiers.<层>`）。
 - `check_interval_s?:uint≥1`（K-2）：该层自动检测的间隔，就是 Manager 自己的调度值（`_tier_interval`：`tiers.<层>.check_interval`，正整数，缺省或非法为 60），与 `nodes.detail.check_interval_s` 同一配置键（注意：`nodes.detail` 的缺省表是 30/60/120/60，配置缺这个键时两处可能不同，见 T-P4-C2 报告）。缺席时页面不写「每 N 秒自动检测」的数字。

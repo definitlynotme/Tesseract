@@ -862,8 +862,13 @@ def test_a_crashed_sampler_still_quits_and_is_never_completed(tmp_path):
     startup.bind(port)
     startup.begin()
     assert _wait(port._quit.is_set)
-    assert _wait(plan.path.exists)
-    assert json.loads(plan.path.read_bytes())['completed'] is False
+
+    def recorded_as_incomplete():
+        try:
+            return json.loads(plan.path.read_bytes())['completed'] is False
+        except OSError:  # not written yet, or Windows is just replacing it
+            return False
+    assert _wait(recorded_as_incomplete)
     startup.finish()
     document = json.loads(plan.path.read_bytes())
     assert document['completed'] is False and document['sampler_failure'] == 'RuntimeError'

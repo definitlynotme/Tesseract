@@ -1007,7 +1007,8 @@ def test_w11_a_stale_worker_never_consumes_a_candidate(make: Any, ensure_between
 
 
 def test_w11_a_new_worker_evaluates_an_already_pending_candidate(make: Any) -> None:
-    runtime = _overshoot_harness(make).runtime
+    # Not armed: the observer's own worker would leave no new one to start.
+    runtime = _overshoot_harness(make, arm=False).runtime
     calls, done = _evaluate_recorder(runtime)
     pending = _candidate()
     runtime._runtime_overshoot_pending = pending
@@ -1107,7 +1108,9 @@ def test_w11_two_concurrent_evaluations_of_one_candidate_decide_once(make: Any) 
     """The handled claim is atomic: two evaluators of the same candidate past
     the settle wait together yield one decide and one record."""
 
-    harness = _overshoot_harness(make)
+    # Not armed: no observer, so the runtime never starts a worker of its own
+    # that could claim the candidate and still be deciding at the asserts below.
+    harness = _overshoot_harness(make, arm=False)
     runtime = harness.runtime
     _gated_settle(runtime, 2)
     decides = _decide_spy(runtime)
@@ -1125,7 +1128,8 @@ def test_w11_two_concurrent_evaluations_of_one_candidate_decide_once(make: Any) 
         thread.join(10.0)
         assert not thread.is_alive()
     probes, records = _overshoot_effects(harness, episode[0], before)
-    assert len([1 for _ident, ep in decides if ep == episode]) == 1
+    mine = [ident for ident, ep in decides if ep == episode]
+    assert len(mine) == 1 and mine[0] in {thread.ident for thread in threads}
     assert probes == 1 and len(records) == 1
 
 

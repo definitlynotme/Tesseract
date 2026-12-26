@@ -140,19 +140,19 @@ def test_batch_backend_attributes_every_pass_to_its_own_candidate(monkeypatch, t
 
 
 def _poison_node(index: int):
-    """Renderable by the formatter but rejected by Mihomo (non-hex REALITY sid)."""
+    """Renderable by the formatter but rejected by Mihomo (a WebSocket path that is no text)."""
 
     from parser import parse_node_uri
 
     node = parse_node_uri(
         "vless://11111111-1111-4111-8111-11111111111"
-        f"{index}@127.0.0.1:443?encryption=none&security=reality"
-        "&sni=example.com&fp=chrome"
-        "&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA"
-        f"&sid=ZZZ{index}&type=tcp#poison-{index}",
+        f"{index}@127.0.0.1:443?encryption=none&security=tls"
+        f"&sni=example.com&fp=chrome&type=ws#poison-{index}",
         source="batch-attribution", tier="tier3",
     )
     assert node is not None
+    # No link can say this: the parser and the formatter keep out what Mihomo cannot read.
+    node.path = ["/"]
     node.extra.update({"tier3_source_root_id": "batch-root", "tier3_source_unit_family": "vless"})
     return node
 

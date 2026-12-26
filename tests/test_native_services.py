@@ -106,7 +106,7 @@ class NativeServicesTests(unittest.TestCase):
     def test_import_service_previews_and_saves_by_tier(self) -> None:
         uri = (
             "vless://11111111-1111-1111-1111-111111111111@example.com:443"
-            "?encryption=none&security=reality&type=tcp&pbk=test&sid=abcd#Imported"
+            "?encryption=none&security=reality&type=tcp&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd#Imported"
         )
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)

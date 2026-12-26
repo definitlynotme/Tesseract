@@ -13,7 +13,7 @@ from tier1_protocols import expand_tier1_entry
 
 VLESS_URI = (
     "vless://11111111-1111-1111-1111-111111111111@example.com:443"
-    "?encryption=none&security=reality&type=tcp&pbk=test&sid=abcd&sni=www.microsoft.com#Osaka"
+    "?encryption=none&security=reality&type=tcp&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd&sni=www.microsoft.com#Osaka"
 )
 TROJAN_URI = "trojan://password@backup.example.com:443?security=tls&sni=backup.example.com#Backup"
 TIER1_MULTIPROTOCOL_CLIPBOARD = "\n".join(
@@ -22,7 +22,7 @@ TIER1_MULTIPROTOCOL_CLIPBOARD = "\n".join(
         (
             "vless://11111111-1111-1111-1111-111111111111@example.com:8443"
             "?type=tcp&security=reality&encryption=none&flow=xtls-rprx-vision"
-            "&sni=www.cloudflare.com&fp=chrome&pbk=test-public-key&sid=abcd#sing-box-vless-reality-vision"
+            "&sni=www.cloudflare.com&fp=chrome&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd#sing-box-vless-reality-vision"
         ),
         "hysteria2://hy2-password@example.com:443/?obfs=salamander&sni=hy2.local#sing-box-hysteria2-udp443",
     ]
@@ -541,11 +541,11 @@ class ImportServiceTests(unittest.TestCase):
             service = self._service(Path(temp_dir))
             uri_a = (
                 "vless://11111111-1111-1111-1111-111111111111@example.com:443"
-                "?encryption=none&security=reality&type=tcp&pbk=test&sid=abcd&sni=www.microsoft.com#One"
+                "?encryption=none&security=reality&type=tcp&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd&sni=www.microsoft.com#One"
             )
             uri_b = (
                 "vless://11111111-1111-1111-1111-111111111111@example.com:443"
-                "?sni=www.microsoft.com&sid=abcd&pbk=test&type=tcp&security=reality&encryption=none#Two"
+                "?sni=www.microsoft.com&sid=abcd&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&type=tcp&security=reality&encryption=none#Two"
             )
             node_a = parse_node_uri(uri_a, tier="tier1")
             node_b = parse_node_uri(uri_b, tier="tier1")

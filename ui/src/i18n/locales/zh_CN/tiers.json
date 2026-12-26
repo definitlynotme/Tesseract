@@ -532,12 +532,12 @@
     "_desc": "手动页（多协议）「名称」输入框的占位文字：一个示例名称"
   },
   "tiers.import.paste.aria": {
-    "m": "粘贴分享链接",
+    "m": "粘贴分享链接或 WireGuard 配置",
     "_desc": "粘贴框的无障碍名称"
   },
   "tiers.import.paste.ph": {
-    "m": "每行一个分享链接",
-    "_desc": "粘贴框的占位文字"
+    "m": "每行一个分享链接，或粘贴 WireGuard 配置",
+    "_desc": "粘贴框的占位文字；WireGuard 配置指 .conf 文件的全部内容"
   },
   "tiers.import.recognizing": {
     "m": "正在识别粘贴内容…",

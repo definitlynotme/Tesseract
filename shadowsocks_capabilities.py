@@ -6,11 +6,11 @@ from dataclasses import dataclass
 from typing import Any
 
 
-MIHOMO_SHADOWSOCKS_VERSION = "1.19.34"
+MIHOMO_SHADOWSOCKS_VERSION = "1.19.36"
 DEFAULT_SHADOWSOCKS_CIPHER = "aes-256-gcm"
 SHADOWSOCKS_NONE_NOTICE_CODE = "ss_none_unencrypted"
 
-# Mihomo v1.19.34 Shadowsocks methods. Keep the default first for the native
+# Mihomo v1.19.36 Shadowsocks methods. Keep the default first for the native
 # non-editable combo box and the deliberately unencrypted method last.
 SHADOWSOCKS_CIPHER_CHOICES = (
     DEFAULT_SHADOWSOCKS_CIPHER,
@@ -115,7 +115,8 @@ def validate_shadowsocks_credential(
     Shadowsocks 2022 identity chains use colon-separated Base64 keys. Every
     component must decode to the method's key size, so validating only the
     combined string would reject valid EIH credentials and miss malformed
-    individual keys.
+    individual keys. Only the AES methods have such chains; over one for
+    ChaCha20 the core refuses the whole configuration.
     """
 
     normalized_cipher = normalize_shadowsocks_cipher(cipher)
@@ -146,7 +147,7 @@ def validate_shadowsocks_credential(
         return None
 
     expected_bytes = int(capability.decoded_key_bytes or 0)
-    key_parts = normalized_credential.split(":")
+    key_parts = normalized_credential.split(":") if "-aes-" in capability.name else [normalized_credential]
     for index, key_part in enumerate(key_parts, start=1):
         params: dict[str, Any] = {
             "cipher": capability.name,

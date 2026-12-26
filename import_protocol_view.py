@@ -586,7 +586,6 @@ PROTOCOL_TEMPLATE_SPECS: tuple[ProtocolTemplateSpec, ...] = (
                         1,
                         column_span=2,
                         visible_when=_SECURITY_REALITY,
-                        required_when=_SECURITY_REALITY,
                     ),
                 ),
             ),

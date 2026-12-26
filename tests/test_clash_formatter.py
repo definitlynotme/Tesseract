@@ -1,5 +1,6 @@
 import copy
 import json
+import time
 import unittest
 from pathlib import Path
 
@@ -436,7 +437,7 @@ class ClashFormatterTests(unittest.TestCase):
         uri = (
             "vless://11111111-1111-1111-1111-111111111111@example.com:443"
             "?encryption=none&flow=xtls-rprx-vision&security=reality"
-            "&type=tcp&pbk=test-public-key&sid=abcd&sni=www.microsoft.com&fp=chrome#Example-VPS"
+            "&type=tcp&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd&sni=www.microsoft.com&fp=chrome#Example-VPS"
         )
         node = parse_node_uri(uri, source="test", tier="tier1")
         assert node is not None
@@ -447,7 +448,7 @@ class ClashFormatterTests(unittest.TestCase):
         self.assertEqual(proxy["flow"], "xtls-rprx-vision")
         self.assertEqual(proxy["servername"], "www.microsoft.com")
         self.assertEqual(proxy["client-fingerprint"], "chrome")
-        self.assertEqual(proxy["reality-opts"]["public-key"], "test-public-key")
+        self.assertEqual(proxy["reality-opts"]["public-key"], "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA")
         self.assertEqual(proxy["reality-opts"]["short-id"], "abcd")
 
     def test_vless_allow_insecure_maps_to_mihomo_skip_cert_verify(self) -> None:
@@ -509,7 +510,7 @@ class ClashFormatterTests(unittest.TestCase):
         tier1_node = parse_node_uri(
             "vless://11111111-1111-1111-1111-111111111111@example.com:443"
             "?encryption=none&flow=xtls-rprx-vision&security=reality"
-            "&type=tcp&pbk=test-public-key&sid=abcd&sni=www.microsoft.com&fp=chrome#Example-VPS",
+            "&type=tcp&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd&sni=www.microsoft.com&fp=chrome#Example-VPS",
             source="test",
             tier="tier1",
         )
@@ -539,7 +540,7 @@ class ClashFormatterTests(unittest.TestCase):
     def test_tier1_physical_node_fallback_group_uses_saved_order(self) -> None:
         vless = parse_node_uri(
             "vless://11111111-1111-1111-1111-111111111111@edge.example.com:443"
-            "?encryption=none&security=reality&pbk=test-key&sid=abcd#vless",
+            "?encryption=none&security=reality&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd#vless",
             source="test",
             tier="tier1",
         )
@@ -621,6 +622,330 @@ class ClashFormatterTests(unittest.TestCase):
         )
 
         self.assertIsNone(node_to_clash_proxy(node))
+
+    def test_hysteria2_hop_options_the_core_refuses_are_left_out(self) -> None:
+        cases = {
+            "list": ({"ports": "443,20000-30000"}, "443,20000-30000", None),
+            "slash": ({"ports": "443/20000-30000"}, "443/20000-30000", None),
+            "space": ({"ports": "443, 20000-30000"}, "443,20000-30000", None),
+            "number": ({"ports": 20000}, "20000", None),
+            "not a list": ({"ports": "abc"}, None, None),
+            "out of range": ({"ports": "443,70000"}, None, None),
+            "repeated parameter": ({"ports": ["1-2", "3-4"]}, None, None),
+            "too many parts": ({"ports": ",".join(["443"] * 29)}, None, None),
+            "interval": ({"ports": "1-9", "hop-interval": 30}, "1-9", "30"),
+            "interval range": ({"ports": "1-9", "hop-interval": "15-30"}, "1-9", "15-30"),
+            "interval with unit": ({"ports": "1-9", "hop-interval": "30s"}, "1-9", None),
+        }
+        for label, (extra, ports, hop_interval) in cases.items():
+            with self.subTest(label=label):
+                proxy = node_to_clash_proxy(
+                    Node(name="hy2", protocol="hysteria2", address="h.example", port=443, password="pw", extra=extra)
+                )
+                assert proxy is not None
+                self.assertEqual((proxy.get("ports"), proxy.get("hop-interval")), (ports, hop_interval))
+        portless = Node(name="hy2", protocol="hysteria2", address="h.example", port=0, password="pw")
+        self.assertIsNone(node_to_clash_proxy(portless))
+
+    def test_hysteria2_certificate_pin_is_rendered_or_the_node_is_skipped(self) -> None:
+        pin = "0123456789abcdef" * 4
+        pairs = [pin[index:index + 2] for index in range(0, 64, 2)]
+
+        def render(key: str, value: object):
+            return node_to_clash_proxy(
+                Node(name="hy2", protocol="hysteria2", address="h.example", port=443, password="pw", extra={key: value})
+            )
+
+        for key in ("pinSHA256", "fingerprint"):
+            for value in (pin, pin.upper(), ":".join(pairs), "-".join(pairs).upper()):
+                with self.subTest(key=key, value=value):
+                    proxy = render(key, value)
+                    assert proxy is not None
+                    self.assertEqual(proxy["fingerprint"], pin)
+            # Without the pin the node would trust any certificate, so it is not rendered at all.
+            for value in ("abcd", "chrome", "g" * 64, pin + "00", [pin, pin]):
+                with self.subTest(key=key, value=value):
+                    self.assertIsNone(render(key, value))
+
+    def test_hysteria2_obfuscation_the_core_refuses_is_left_out(self) -> None:
+        cases = {
+            "salamander": ({"obfs": "salamander", "obfs-password": "o"}, {"obfs": "salamander", "obfs-password": "o"}),
+            "capitals": ({"obfs": "Salamander", "obfs-password": "o"}, {"obfs": "salamander", "obfs-password": "o"}),
+            "gecko": ({"obfs": "gecko", "obfs-password": "o"}, {"obfs": "gecko", "obfs-password": "o"}),
+            "none": ({"obfs": "none"}, {}),
+            "none with password": ({"obfs": "none", "obfs-password": "none"}, {}),
+            "no password": ({"obfs": "salamander"}, {}),
+            "repeated parameters": (
+                {"obfs": ["salamander", "none"], "obfs-password": ["o", "p"], "up": ["10", "20"], "down": ["30", "40"]},
+                {"obfs": "salamander", "obfs-password": "o", "up": "10", "down": "30"},
+            ),
+            "speed": ({"up": "10 Mbps", "down": 30}, {"up": "10 Mbps", "down": "30"}),
+        }
+        for label, (extra, expected) in cases.items():
+            with self.subTest(label=label):
+                proxy = node_to_clash_proxy(
+                    Node(name="hy2", protocol="hysteria2", address="h.example", port=443, password="pw", extra=extra)
+                )
+                assert proxy is not None
+                options = {key: proxy[key] for key in ("obfs", "obfs-password", "up", "down") if key in proxy}
+                self.assertEqual(options, expected)
+
+    def test_reality_node_is_rendered_with_usable_keys_or_not_at_all(self) -> None:
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA"
+        usable = {
+            "short": ({"pbk": key, "sid": "abcd"}, "abcd"),
+            "longest": ({"pbk": key, "sid": "0123456789ABCDEF"}, "0123456789ABCDEF"),
+            "no short ID": ({"pbk": key}, ""),
+        }
+        # Without the keys the core would open ordinary TLS to the site REALITY hides behind,
+        # and send that site the node's credential.
+        unusable = {
+            "no key": {"sid": "abcd"},
+            "cut key": {"pbk": key[:-1], "sid": "abcd"},
+            "padded key": {"pbk": key + "=", "sid": "abcd"},
+            "repeated key": {"pbk": [key, key], "sid": "abcd"},
+            "cut short ID": {"pbk": key, "sid": "abc"},
+            "long short ID": {"pbk": key, "sid": "0123456789abcdef00"},
+            "not hex": {"pbk": key, "sid": "zz"},
+            "zero": {"pbk": key, "sid": 0},
+        }
+        for protocol in ("vless", "vmess", "trojan"):
+            def render(extra: dict):
+                return node_to_clash_proxy(
+                    Node(name="r", protocol=protocol, address="h.example", port=443, uuid="u", password="pw",
+                         security="reality", tls=True, extra=extra)
+                )
+
+            for label, (extra, short_id) in usable.items():
+                with self.subTest(protocol=protocol, label=label):
+                    proxy = render(extra)
+                    assert proxy is not None
+                    self.assertEqual(proxy["reality-opts"], {"public-key": key, "short-id": short_id})
+            for label, extra in unusable.items():
+                with self.subTest(protocol=protocol, label=label):
+                    self.assertIsNone(render(extra))
+            # The core opens no REALITY connection without a browser fingerprint it knows.
+            for extra, fingerprint in (
+                ({}, "chrome"),
+                ({"fp": "Firefox"}, "firefox"),
+                ({"client-fingerprint": "ios"}, "ios"),
+                ({"fp": "hellochrome_120"}, "chrome"),
+                ({"fp": "none"}, "chrome"),
+            ):
+                with self.subTest(protocol=protocol, extra=extra):
+                    proxy = render({"pbk": key, **extra})
+                    assert proxy is not None
+                    self.assertEqual(proxy["client-fingerprint"], fingerprint)
+        tls = parse_node_uri("trojan://pw@h.example:443?security=tls&pbk=none&sid=none")
+        assert tls is not None
+        self.assertNotIn("reality-opts", node_to_clash_proxy(tls) or {"reality-opts": "skipped"})
+
+    def _options(self, protocol: str, extra: dict, **fields: object) -> dict | None:
+        """Return what the options add to a rendered node, or None if the node is skipped."""
+
+        def render(extra: dict) -> dict | None:
+            values = {"address": "h.example", "port": 443, "uuid": "u", "password": "pw", **fields}
+            return node_to_clash_proxy(Node(name="n", protocol=protocol, extra=extra, **values))
+
+        proxy, plain = render(extra), render({})
+        assert plain is not None
+        return None if proxy is None else {key: value for key, value in proxy.items() if plain.get(key) != value}
+
+    def test_tuic_and_anytls_options_have_the_type_the_core_reads(self) -> None:
+        # The core refuses the whole configuration over one option of another type.
+        cases = {
+            "switches in a link": (
+                "tuic",
+                {"disable-sni": "1", "reduce-rtt": "true", "fast-open": "0"},
+                {"disable-sni": True, "reduce-rtt": True, "fast-open": False},
+            ),
+            "switches in a block": (
+                "tuic",
+                {"disable_sni": True, "reduce_rtt": False},
+                {"disable-sni": True, "reduce-rtt": False},
+            ),
+            "numbers": (
+                "tuic",
+                {"heartbeat-interval": "10000", "request-timeout": 8000},
+                {"heartbeat-interval": "10000", "request-timeout": 8000},
+            ),
+            "not numbers": (
+                "tuic",
+                {
+                    "heartbeat-interval": "10s",
+                    "request-timeout": "1.5",
+                    "max-open-streams": True,
+                    "max-udp-relay-packet-size": "0899",
+                },
+                {},
+            ),
+            "repeated parameters": (
+                "tuic",
+                {"reduce-rtt": ["1", "0"], "heartbeat-interval": ["10", "20"], "congestion-controller": ["bbr", "cubic"]},
+                {"reduce-rtt": True, "heartbeat-interval": "10", "congestion-controller": "bbr"},
+            ),
+            "AnyTLS": (
+                "anytls",
+                {"client-fingerprint": "chrome", "idle-session-timeout": "30", "min-idle-session": 2},
+                {"client-fingerprint": "chrome", "idle-session-timeout": "30", "min-idle-session": 2},
+            ),
+            "AnyTLS not numbers": (
+                "anytls",
+                {"idle-session-check-interval": "30s", "idle-session-timeout": "abc", "min-idle-session": "-1"},
+                {},
+            ),
+            "AnyTLS repeated parameters": (
+                "anytls",
+                {"client-fingerprint": ["chrome", "firefox"], "min-idle-session": ["1", "2"]},
+                {"client-fingerprint": "chrome", "min-idle-session": "1"},
+            ),
+        }
+        for label, (protocol, extra, expected) in cases.items():
+            with self.subTest(label=label):
+                self.assertEqual(self._options(protocol, extra), expected)
+
+    def test_vless_flow_the_core_does_not_have_is_left_out(self) -> None:
+        for flow, expected in (
+            ("xtls-rprx-vision", "xtls-rprx-vision"),
+            ("XTLS-RPRX-Vision", "xtls-rprx-vision"),
+            ("xtls-rprx-vision-udp443", "xtls-rprx-vision-udp443"),
+            (["xtls-rprx-vision", "none"], "xtls-rprx-vision"),
+            ("xtls-rprx-direct", None),
+            ("xtls-rprx-splice-udp443", None),
+            ("none", None),
+        ):
+            with self.subTest(flow=flow):
+                self.assertEqual(self._options("vless", {"flow": flow}), {"flow": expected} if expected else {})
+
+    def test_xhttp_options_the_core_refuses_are_left_out(self) -> None:
+        cases = {
+            "in a block": (
+                {"mode": "stream-up", "headers": {"X-A": 1}, "no-grpc-header": True, "sc-max-each-post-bytes": 1000},
+                {"mode": "stream-up", "headers": {"X-A": "1"}, "no-grpc-header": True, "sc-max-each-post-bytes": "1000"},
+            ),
+            "in a link": (
+                {"mode": "Packet-Up", "no-grpc-header": "1", "x-padding-bytes": "100-1000"},
+                {"mode": "packet-up", "no-grpc-header": True, "x-padding-bytes": "100-1000"},
+            ),
+            "unknown": ({"mode": "gun", "headers": "{}", "x-padding-bytes": "a", "sc-max-each-post-bytes": "1.5"}, {}),
+            "no bytes": ({"x-padding-bytes": "9-1", "sc-max-each-post-bytes": "0"}, {}),
+            "repeated parameters": (
+                {"mode": ["stream-one", "auto"], "headers": ["a", "b"], "sc-max-each-post-bytes": ["1-9", "2"]},
+                {"mode": "stream-one", "sc-max-each-post-bytes": "1-9"},
+            ),
+        }
+        for label, (extra, expected) in cases.items():
+            with self.subTest(label=label):
+                options = self._options("vless", extra, network="xhttp", tls=True)
+                self.assertEqual(options, {"xhttp-opts": expected} if expected else {})
+
+    def test_vmess_cipher_the_core_does_not_have_becomes_auto(self) -> None:
+        for cipher, expected in (
+            ("aes-128-gcm", "aes-128-gcm"),
+            ("AES-128-GCM", "aes-128-gcm"),
+            ("zero", "zero"),
+            ("rc4", "auto"),
+            ("", "auto"),
+        ):
+            with self.subTest(cipher=cipher):
+                node = Node(name="v", protocol="vmess", address="h.example", port=443, uuid="u", encryption=cipher)
+                proxy = node_to_clash_proxy(node)
+                assert proxy is not None
+                self.assertEqual(proxy["cipher"], expected)
+
+    def test_https_certificate_pin_is_rendered_or_the_node_is_skipped(self) -> None:
+        pin = "0123456789abcdef" * 4
+        colons = ":".join(pin[index:index + 2] for index in range(0, 64, 2)).upper()
+        for value, expected in ((pin, {"fingerprint": pin}), (colons, {"fingerprint": pin}), ("chrome", None), ([pin, pin], None)):
+            with self.subTest(value=value):
+                self.assertEqual(self._options("http", {"fingerprint": value}, tls=True), expected)
+        # Plain HTTP has no certificate, so the core never reads a pin there.
+        self.assertEqual(self._options("http", {"fingerprint": "chrome"}), {})
+
+    def test_ssr_node_is_rendered_with_names_the_core_knows_or_not_at_all(self) -> None:
+        for cipher, protocol, obfs, expected in (
+            ("aes-256-cfb", "auth_aes128_md5", "tls1.2_ticket_auth", ("aes-256-cfb", "auth_aes128_md5", "tls1.2_ticket_auth")),
+            ("RC4-MD5", "auth_sha1_v4_compatible", "HTTP_simple_compatible", ("rc4-md5", "auth_sha1_v4", "http_simple")),
+            ("none", "", "", ("none", "origin", "plain")),
+            ("aes-128-gcm", "origin", "plain", None),
+            ("aes-256-cfb", "auth_chain_c", "plain", None),
+            ("aes-256-cfb", "origin", "tls1.3_ticket_auth", None),
+        ):
+            with self.subTest(cipher=cipher, protocol=protocol, obfs=obfs):
+                node = Node(name="s", protocol="ssr", address="h.example", port=443, method=cipher, password="pw",
+                            extra={"protocol": protocol, "obfs": obfs})
+                proxy = node_to_clash_proxy(node)
+                names = None if proxy is None else (proxy["cipher"], proxy["protocol"], proxy["obfs"])
+                self.assertEqual(names, expected)
+
+    def test_shadowsocks_plugin_is_rendered_as_the_core_knows_it_or_the_node_is_skipped(self) -> None:
+        pin = "0123456789abcdef" * 4
+        cases = {
+            "obfs-local;obfs=http;obfs-host=x.example": ("obfs", {"mode": "http", "host": "x.example"}),
+            "simple-obfs;obfs=TLS": ("obfs", {"mode": "tls"}),
+            "obfs;mode=tls;host=x.example": ("obfs", {"mode": "tls", "host": "x.example"}),
+            "v2ray-plugin": ("v2ray-plugin", {"mode": "websocket"}),
+            "v2ray-plugin;tls;host=x.example;path=/a": (
+                "v2ray-plugin", {"tls": True, "host": "x.example", "path": "/a", "mode": "websocket"},
+            ),
+            "v2ray-plugin;mode=websocket;mux=0;tls=false": ("v2ray-plugin", {"mode": "websocket", "mux": False, "tls": False}),
+            "v2ray-plugin;mux=4;headers=a": ("v2ray-plugin", {"mode": "websocket", "mux": True}),
+            "gost-plugin;skip_cert_verify=1": ("gost-plugin", {"mode": "websocket", "skip-cert-verify": True}),
+            "shadow-tls;host=x.example;password=p;version=3;alpn=h2,http/1.1": (
+                "shadow-tls", {"host": "x.example", "password": "p", "version": "3", "alpn": ["h2", "http/1.1"]},
+            ),
+            "shadow-tls;host=x.example;version=v3": ("shadow-tls", {"host": "x.example"}),
+            "restls;host=x.example;password=p;version-hint=tls13;restls-script=300?100<1,400~100": (
+                "restls",
+                {"host": "x.example", "password": "p", "version-hint": "tls13", "restls-script": "300?100<1,400~100"},
+            ),
+            f"restls;host=x.example;password=p;version-hint=tls12;restls-script=abc;fingerprint={pin.upper()}": (
+                "restls", {"host": "x.example", "password": "p", "version-hint": "tls12", "fingerprint": pin},
+            ),
+            "kcptun;key=k;nocomp;mtu=1350;conn=two": ("kcptun", {"key": "k", "nocomp": True, "mtu": "1350"}),
+            # The core ignores a plugin it does not know.
+            "other-plugin;a=b": ("other-plugin", {"a": "b"}),
+            "other-plugin": ("other-plugin", None),
+            # Without an obfuscation the core has, the node is plain Shadowsocks.
+            "obfs-local": (None, None),
+            "obfs-local;obfs=none;obfs-host=x.example": (None, None),
+            "": (None, None),
+            # The core refuses these.
+            "v2ray-plugin;mode=quic": None,
+            "gost-plugin;mode=abc": None,
+            "shadow-tls;password=p": None,
+            "restls;host=x.example;password=p": None,
+            "restls;host=x.example;password=p;version-hint=tls13;fingerprint=chrome": None,
+            "jls;host=x.example": None,
+        }
+        for plugin, expected in cases.items():
+            with self.subTest(plugin=plugin):
+                node = Node(name="s", protocol="ss", address="h.example", port=443, method="aes-128-gcm", password="pw", plugin=plugin)
+                proxy = node_to_clash_proxy(node)
+                self.assertEqual(None if proxy is None else (proxy.get("plugin"), proxy.get("plugin-opts")), expected)
+
+    def test_text_the_core_would_read_as_a_number_is_quoted(self) -> None:
+        node = parse_node_uri(
+            "vless://11111111-1111-4111-8111-111111111111@h.example:443?encryption=none&security=reality"
+            "&sni=h.example&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=12e4",
+        )
+        assert node is not None
+        config = build_full_clash_config({"tier1": [node], "tier2": [], "tier3": [], "exit": []})
+        self.assertIn("short-id: '12e4'\n", config)
+
+        for text in ("0899", "1E+5", "5.e3", ".5e3", "0o17", "0X1F", "1_0e_+3", "2024-1-2"):
+            with self.subTest(text=text):
+                self.assertEqual(yaml.safe_dump([text]), f"- '{text}'\n")
+        self.assertEqual(
+            yaml.safe_dump(["abcd", "5e3abc", "192.0.2.1", "h.example", 12, 1.5]),
+            "- abcd\n- 5e3abc\n- 192.0.2.1\n- h.example\n- 12\n- 1.5\n",
+        )
+
+    def test_a_long_text_that_begins_like_a_number_is_written_at_once(self) -> None:
+        """A public list can hold a link of any length, and its node is written with every configuration."""
+        started = time.perf_counter()
+        yaml.safe_dump(["1e" + "_" * 30000 + "x"])
+        self.assertLess(time.perf_counter() - started, 2)
 
     def test_exit_tier_nodes_are_candidates_until_active_exit_is_selected(self) -> None:
         tier1_node = parse_node_uri(
@@ -1391,8 +1716,8 @@ class ClashFormatterTests(unittest.TestCase):
 
     def test_wireguard_proxy_is_emitted(self) -> None:
         node = parse_node_uri(
-            "wireguard://cHJpdmF0ZQ==@wg.example.com:51820"
-            "?publickey=cHVibGlj&allowed_ips=0.0.0.0/0,::/0&address=10.0.0.2/32&mtu=1408&reserved=1,2,3#wg",
+            "wireguard://aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA=@wg.example.com:51820"
+            "?publickey=aGVsbG9wZWVyaGVsbG9wZWVyaGVsbG9wZWVyaGVsMDA=&allowed_ips=0.0.0.0/0,::/0&address=10.0.0.2/32&mtu=1408&reserved=1,2,3#wg",
             source="test",
             tier="tier1",
         )
@@ -1404,8 +1729,8 @@ class ClashFormatterTests(unittest.TestCase):
         self.assertEqual(proxy["type"], "wireguard")
         self.assertEqual(proxy["server"], "wg.example.com")
         self.assertEqual(proxy["port"], 51820)
-        self.assertEqual(proxy["private-key"], "cHJpdmF0ZQ==")
-        self.assertEqual(proxy["public-key"], "cHVibGlj")
+        self.assertEqual(proxy["private-key"], "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA=")
+        self.assertEqual(proxy["public-key"], "aGVsbG9wZWVyaGVsbG9wZWVyaGVsbG9wZWVyaGVsMDA=")
         self.assertEqual(proxy["allowed-ips"], ["0.0.0.0/0", "::/0"])
         self.assertEqual(proxy["ip"], "10.0.0.2")
         self.assertEqual(proxy["mtu"], 1408)
@@ -1414,6 +1739,131 @@ class ClashFormatterTests(unittest.TestCase):
     def test_wireguard_without_public_key_is_skipped(self) -> None:
         node = Node(name="wg", protocol="wireguard", address="wg.example.com", port=51820, password="priv")
         self.assertIsNone(node_to_clash_proxy(node))
+
+    def test_wireguard_values_are_rendered_as_the_core_reads_them_or_not_at_all(self) -> None:
+        key = "+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s="
+
+        def render(**values: object) -> dict | None:
+            extra = {"public-key": key, "ip": "10.0.0.2", **values}
+            return node_to_clash_proxy(
+                Node(name="wg", protocol="wireguard", address="h.example", port=51820,
+                     password=extra.pop("private-key", key), extra=extra)
+            )
+
+        for name in ("private-key", "public-key", "pre-shared-key"):
+            # A link that does not escape "+" delivers a space.
+            for value in (key, key.replace("+", " "), key.rstrip("=")):
+                with self.subTest(name=name, value=value):
+                    proxy = render(**{name: value})
+                    assert proxy is not None
+                    self.assertEqual(proxy[name], key)
+            for value in ("abc", key[:-3], key[:-5] + "=", key + key, [key, key]):
+                with self.subTest(name=name, value=value):
+                    self.assertIsNone(render(**{name: value}))
+
+        for addresses, expected in (
+            ({"ip": "10.0.0.2/32", "ipv6": "fd00::2/128"}, ("10.0.0.2", "fd00::2")),
+            ({"ip": "", "ipv6": "fd00::2"}, (None, "fd00::2")),
+            ({"ip": "10.0.0.2", "ipv6": "zz"}, ("10.0.0.2", None)),
+            ({"ip": "10.0.0.300"}, None),
+            ({"ip": ""}, None),
+        ):
+            with self.subTest(addresses=addresses):
+                proxy = render(**addresses)
+                self.assertEqual(None if proxy is None else (proxy.get("ip"), proxy.get("ipv6")), expected)
+
+        for reserved, expected in (
+            ([1, 2, 3], [1, 2, 3]),
+            ("1, 2, 3", [1, 2, 3]),
+            ("U4An", [83, 128, 39]),
+            ("null", None),
+            ([1, 2], None),
+            ([1, 2, 256], None),
+            (["a", "b", "c"], None),
+        ):
+            with self.subTest(reserved=reserved):
+                proxy = render(reserved=reserved)
+                assert proxy is not None
+                self.assertEqual(proxy.get("reserved"), expected)
+
+        # The core crashes over a negative count when it first uses the node.
+        for workers, expected in ((2, 2), ("2", 2), (0, None), (-1000, None), (20000, None), ("a", None)):
+            with self.subTest(workers=workers):
+                proxy = render(workers=workers)
+                assert proxy is not None
+                self.assertEqual(proxy.get("workers"), expected)
+
+    def test_wireguard_amnezia_options_are_rendered_where_the_core_reads_them_or_not_at_all(self) -> None:
+        header_key = "+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s="
+        cases = {
+            "link": ({"jc": 4, "jmin": 40, "jmax": 70, "h1": 1234567890}, {"jc": 4, "jmin": 40, "jmax": 70, "h1": 1234567890}),
+            "block": ({"s1": "015", "s2": "20", "h2": "5-4294967295"}, {"s1": 15, "s2": 20, "h2": "5-4294967295"}),
+            "packets": (
+                {"i1": "<b 0xAB01> <r 10><c><t>", "j1": "<wt 1><rc 5>", "itime": 60},
+                {"i1": "<b 0xAB01> <r 10><c><t>", "j1": "<wt 1><rc 5>", "itime": 60},
+            ),
+            "version 3": (
+                {"header-protection-key": header_key.rstrip("="), "content-padding-addition": "0-32", "rekey-after-time": 120,
+                 "rekey-timeout": "off", "random-trailers": 1, "disable-cookies": "On", "s1": 12},
+                {"header-protection-key": header_key, "content-padding-addition": "0-32", "rekey-after-time": 120,
+                 "random-trailers": True, "disable-cookies": True, "s1": 12, "version": 3},
+            ),
+            # Plain WireGuard: with the options present, the core leaves out the reserved bytes.
+            "nothing set": ({"jc": 0, "jmin": "0", "s1": "", "h1": None, "i1": ""}, None),
+            "switched off": (
+                {"random-trailers": "off", "disable-cookies": False, "keepalive-timeout": "Off", "header-protection-key": ""},
+                None,
+            ),
+        }
+        for label, (extra, expected) in cases.items():
+            with self.subTest(label=label):
+                options = self._wireguard(extra)
+                assert options is not None
+                self.assertEqual(options.pop("amnezia-wg-option", None), expected)
+                self.assertEqual({name for name in options if name in extra}, set())
+        # Over the first four the core crashes, and every other node with it.
+        for extra in (
+            {"s1": -200}, {"jmin": -5, "jmax": -1}, {"i1": "<1>"}, {"i1": "<r -5>"}, {"jc": 999999999}, {"jc": True},
+            {"jc": [1, 2]}, {"h1": "abc"}, {"i1": "<r 10>\nprivate_key=1"},
+            # Version 3 would reserve gigabytes of memory for these packets.
+            {"jmin": 50, "jmax": 10, "random-trailers": True}, {"jmin": 10, "random-trailers": True},
+            {"i1": "<r 99999999999>", "random-trailers": True},
+            # The core refuses the whole configuration over this key.
+            {"header-protection-key": "abc"},
+            {"content-padding-addition": "a"}, {"random-trailers": "maybe"},
+        ):
+            with self.subTest(extra=extra):
+                self.assertIsNone(self._wireguard(extra))
+
+    def _wireguard(self, extra: dict) -> dict | None:
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA="
+        return node_to_clash_proxy(
+            Node(name="wg", protocol="wireguard", address="h.example", port=51820, password=key,
+                 extra={"public-key": key, "ip": "10.0.0.2", **extra})
+        )
+
+    def test_vless_encryption_is_rendered_or_the_node_is_skipped(self) -> None:
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA"
+
+        def render(encryption: object, **fields: object) -> dict | None:
+            return node_to_clash_proxy(
+                Node(name="v", protocol="vless", address="h.example", port=443, uuid="u",
+                     encryption=encryption, **fields)  # type: ignore[arg-type]
+            )
+
+        for prefix in ("native.0rtt", "xorpub.1rtt", "random.0rtt.100-111-1111.75-0-111.50-0-3333"):
+            for network in ("tcp", "xhttp"):
+                encryption = f"mlkem768x25519plus.{prefix}.{key}"
+                with self.subTest(encryption=encryption, network=network):
+                    proxy = render(encryption, network=network)
+                    assert proxy is not None
+                    self.assertEqual(proxy["encryption"], encryption)
+        for encryption in ("none", "", None, "auto"):
+            with self.subTest(encryption=encryption):
+                proxy = render(encryption)
+                assert proxy is not None
+                self.assertNotIn("encryption", proxy)
+        self.assertIsNone(render(f"mlkem768x25519plus.native.0rtt.{key[:-1]}"))
 
     def test_tuic_version_field_is_emitted(self) -> None:
         node = parse_node_uri(

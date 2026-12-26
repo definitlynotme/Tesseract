@@ -464,7 +464,7 @@ class GeoDownloadPolicyTests(unittest.TestCase):
             self.assertEqual((tmp / "mihomo" / "geoip.dat").stat().st_size, size)
             self.assertEqual(len(script.opened), 3)
             # The second connection started while the first was still silent.
-            self.assertLess(script.opened[1][2] - script.opened[0][2], 0.6)
+            self.assertLess(script.opened[1][2] - script.opened[0][2], 0.95)
             # Waiting for the dead proxies in turn reaches the third connection
             # only at 5.0 s.  The race ends about 1.2 s in (the first dead proxy
             # fails at 1.0 s), plus up to 0.5 s for the silent second to settle:

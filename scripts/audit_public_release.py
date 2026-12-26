@@ -125,7 +125,7 @@ SOURCE_BUNDLE_NAME_RE = re.compile(
     r"third-party-sources\.zip$"
 )
 PINNED_UPSTREAM_BINARY_HASHES = {
-    "mihomo.exe": "513ec525d782e29e00dd92b25f25623b3811a9b2fc5c51d95e1190bcc7fa0d3c",
+    "mihomo.exe": "2f36ba5c4168001334f949a3017a6baed7a31dafe106a0d5ac3f492eb1cebcad",
     "wintun.dll": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce",
 }
 

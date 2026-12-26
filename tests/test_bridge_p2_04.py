@@ -800,3 +800,15 @@ def test_record_policies_retain_conservative_headers_and_historical_aliases():
     assert " padded-password " in values and "padded-password" not in values
     assert values["node-user"] == "authorization" and values["node-uuid"] == "uuid"
     assert values["private-subscription"] == "subscription"
+
+
+def test_hysteria2_account_link_keeps_its_credential_out_of_logs():
+    from bridge_redact import KnownSecrets, redact_text
+    from bridge_runtime_access import _config_secret_values
+    link = "hysteria2://zuserq:hunter2xyz@h.example:443,20000-30000?sni=h.example#a"
+    values = _config_secret_values({"tiers": {"exit": {"nodes": [{"uri": link}]}}})
+    assert {"zuserq:hunter2xyz", "hunter2xyz"} <= values.keys()
+    known = KnownSecrets(values)
+    for line in (f"dial {link} failed", "auth rejected for zuserq:hunter2xyz", "auth rejected for hunter2xyz"):
+        shown = redact_text(line, known_secrets=known)
+        assert "hunter2xyz" not in shown and "zuserq" not in shown

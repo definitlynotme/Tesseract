@@ -1790,7 +1790,8 @@ def test_packaged_parity_path_matches_legacy_oracle_for_same_endpoint() -> None:
                 "mihomo_helper": {
                     "binary_path": str(MIHOMO),
                     "probe_timeout": 2.0,
-                    "port_attempts": 1,
+                    # A core opens its port before it serves, so a first probe can get 502.
+                    "port_attempts": 3,
                 },
             },
             3000,

@@ -281,7 +281,7 @@ test('backend_keys.py on the repository: required keys, f-string expansion, per-
   // parser.NodeValidationError(code, …) → ContentIssue(code=exc.code) → bridge_import._issue_error (fix round 1, MUST-2)
   for (const k of ['errors.import.missing_password', 'errors.import.missing_uuid', 'errors.import.missing_cipher_or_password', 'errors.import.missing_reality_keys',
     'errors.import.invalid_vmess_alter_id', 'errors.import.missing_tuic_credentials', 'errors.import.incomplete_socks5_credentials',
-    'errors.import.missing_wireguard_keys', 'errors.import.missing_wireguard_address']) assert.ok(d.errors[k], k);
+    'errors.import.missing_wireguard_keys', 'errors.import.missing_wireguard_address', 'errors.import.missing_wireguard_endpoint']) assert.ok(d.errors[k], k);
   assert.deepEqual(d.unresolved, []);
   assert.equal(d.qt_free, true);
   for (const dom of ['start', 'bridge', 'host', 'settings', 'geo', 'exit', 'update', 'killswitch', 'import', 'autostart', 'alerts', 'diagnose', 'mode', 'nodes', 'subscriptions', 'gateway', 'config', '(code)']) assert.ok(d.errors_by_domain[dom] > 0, dom);

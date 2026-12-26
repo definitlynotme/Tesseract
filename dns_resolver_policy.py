@@ -21,7 +21,7 @@ Design rules (verified against Mihomo 1.19.27):
   intranet and local names, the control query).  Names the Core resolves for
   a flow it sends through the proxy chain go to public resolvers dialled
   through FINAL-EXIT instead (``route_proxied_names_through_exit``; verified
-  against Mihomo 1.19.34).
+  against Mihomo 1.19.36).
 """
 
 from __future__ import annotations

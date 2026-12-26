@@ -2,8 +2,10 @@ import base64
 import json
 import logging
 import threading
+import time
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 
 from clash_formatter import (
     SUPPORTED_SHADOWSOCKS_CIPHERS as FORMATTER_SHADOWSOCKS_CIPHERS,
@@ -134,7 +136,7 @@ class ParserTests(unittest.TestCase):
     def test_parse_vless(self) -> None:
         uri = (
             "vless://11111111-1111-1111-1111-111111111111@example.com:443"
-            "?encryption=none&security=reality&type=tcp&pbk=testkey&sid=abcd&sni=www.microsoft.com#demo"
+            "?encryption=none&security=reality&type=tcp&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd&sni=www.microsoft.com#demo"
         )
         node = parse_node_uri(uri, source="test", tier="tier1")
         self.assertIsNotNone(node)
@@ -180,6 +182,40 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(node.address, "2001:db8::1")
         self.assertEqual(node.port, 8388)
 
+    def test_parse_vmess_ipv6_strips_address_brackets(self) -> None:
+        """The core cannot connect to a VMess server in brackets."""
+        fields = {"add": "[2001:db8::1]", "port": "443", "id": "11111111-1111-1111-1111-111111111111", "net": "tcp"}
+        link = "vmess://" + base64.b64encode(json.dumps(fields).encode("utf-8")).decode("ascii")
+        node = parse_node_uri(link, source="test", tier="tier3")
+
+        assert node is not None
+        self.assertEqual((node.address, node.port, node.name), ("2001:db8::1", 443, "2001:db8::1"))
+
+    def test_shadowsocks_links_written_as_sip002_says(self) -> None:
+        """Outside Base64 the method and password are percent-encoded, and "/" may end the address."""
+        def text(value: str) -> str:
+            return base64.b64encode(value.encode("utf-8")).decode("ascii")
+
+        key = base64.b64encode(bytes(range(224, 256))).decode("ascii")  # with "+", "/" and "="
+        plugin = "plugin=obfs-local%3Bobfs%3Dhttp"
+        cases = {
+            f"2022-blake3-aes-256-gcm:{quote(key, safe='')}@h.example:8388": key,
+            f"2022-blake3-aes-256-gcm:{quote(key + ':' + key, safe='')}@h.example:8388/?{plugin}": f"{key}:{key}",
+            f"{text('aes-128-gcm:pw')}@h.example:8388/?{plugin}": "pw",
+            f"{text('aes-128-gcm:pw')}@h.example:8388/": "pw",
+            f"{quote(text('aes-128-gcm:pw'), safe='')}@h.example:8388": "pw",
+            f"aes-128-gcm:{quote('p@ss#? /%:密码', safe='')}@h.example:8388": "p@ss#? /%:密码",
+            # Neither an unescaped percent sign nor a password inside Base64 is an escape.
+            "aes-128-gcm:100%sure@h.example:8388": "100%sure",
+            f"{text('aes-128-gcm:p%40ss')}@h.example:8388": "p%40ss",
+        }
+        for link, password in cases.items():
+            with self.subTest(link=link):
+                report = analyze_content_blob(f"ss://{link}#name", source="test", tier="tier3")
+                self.assertEqual([(node.password, node.address, node.port, node.name) for node in report.nodes],
+                                 [(password, "h.example", 8388, "name")], [issue.code for issue in report.rejected])
+                self.assertEqual(report.nodes[0].plugin, "obfs-local;obfs=http" if plugin in link else None)
+
     def test_parse_modern_subscription_protocols(self) -> None:
         content = "\n".join(
             [
@@ -196,6 +232,160 @@ class ParserTests(unittest.TestCase):
         self.assertTrue(nodes[0].extra["skip-cert-verify"])
         self.assertEqual(nodes[2].uuid, "33333333-3333-3333-3333-333333333333")
         self.assertEqual(nodes[2].extra["congestion_control"], "bbr")
+
+    def test_hysteria2_credential_is_the_whole_userinfo(self) -> None:
+        cases = {
+            "user and password": ("bob:pw@h.example:443", "bob:pw"),
+            "percent-encoded": ("bob:p%40w%3A%2Fx+y@h.example:443", "bob:p@w:/x+y"),
+            "encoded colon": ("bob%3Apw@h.example:443", "bob:pw"),
+            "encoded percent": ("a%252Fb@h.example:443", "a%2Fb"),
+            "one part": ("pw@h.example:443", "pw"),
+            "query password": ("h.example:443?password=pw", "pw"),
+        }
+        for scheme in ("hysteria2", "hy2"):
+            for label, (rest, password) in cases.items():
+                with self.subTest(scheme=scheme, label=label):
+                    node = parse_node_uri(f"{scheme}://{rest}")
+                    assert node is not None
+                    self.assertEqual((node.password, node.address, node.port), (password, "h.example", 443))
+                    self.assertNotIn("ports", node.extra)
+        self.assertIsNone(parse_node_uri("hysteria2://:@h.example:443"))
+
+    def test_hysteria2_hop_ports_reach_the_rendered_proxy(self) -> None:
+        cases = {
+            "host name": ("h.example:443,20000-30000", "h.example", 443, "443,20000-30000"),
+            "IPv4": ("192.0.2.1:443,20000-30000/?sni=h.example", "192.0.2.1", 443, "443,20000-30000"),
+            "IPv6": ("[2001:db8::1]:443,20000-30000", "2001:db8::1", 443, "443,20000-30000"),
+            # Mihomo's converter also takes the start of a leading range as the port.
+            "range first": ("h.example:20000-30000", "h.example", 20000, "20000-30000"),
+            "IPv6 range first": ("[2001:db8::1]:20000-30000", "2001:db8::1", 20000, "20000-30000"),
+            "mport": ("h.example:443?mport=20000-30000", "h.example", 443, "20000-30000"),
+            "ports before mport": ("h.example:443?ports=1-9&mport=20-30", "h.example", 443, "1-9"),
+            "address before query": ("h.example:443,20-30?ports=1-9&mport=1-9", "h.example", 443, "443,20-30"),
+            "unusable mport": ("h.example:443?mport=abc", "h.example", 443, None),
+            "unusable ports": ("h.example:443?ports=abc", "h.example", 443, None),
+            "unusable ports, mport": ("h.example:443?ports=abc&mport=20-30", "h.example", 443, "20-30"),
+        }
+        for scheme in ("hysteria2", "hy2"):
+            for label, (rest, server, port, ports) in cases.items():
+                with self.subTest(scheme=scheme, label=label):
+                    node = parse_node_uri(f"{scheme}://bob:pw@{rest}")
+                    assert node is not None
+                    proxy = node_to_clash_proxy(node)
+                    assert proxy is not None
+                    self.assertEqual(
+                        (proxy["server"], proxy["port"], proxy.get("ports"), proxy["password"]),
+                        (server, port, ports, "bob:pw"),
+                    )
+
+    def test_hysteria2_unusable_port_list_rejects_only_that_link(self) -> None:
+        for ports in ("443,abc", "443,", "-6000", "1-2-3", "443,70000", "0-100", ",".join(["443"] * 29)):
+            with self.subTest(ports=ports):
+                report = analyze_content_blob(
+                    f"hysteria2://pw@h.example:{ports}#bad\nhysteria2://pw@h.example:443#good",
+                    source="paste",
+                    tier="tier1",
+                )
+                self.assertEqual([issue.code for issue in report.rejected], ["invalid_port"])
+                self.assertEqual([node.name for node in report.nodes], ["good"])
+
+    def test_hysteria2_certificate_pin_is_enforced_or_the_link_is_refused(self) -> None:
+        pin = "0123456789abcdef" * 4
+        node = parse_node_uri(f"hysteria2://pw@h.example:443?insecure=1&pinSHA256={pin.upper()}")
+        assert node is not None
+        proxy = node_to_clash_proxy(node)
+        assert proxy is not None
+        self.assertEqual(proxy["fingerprint"], pin)
+
+        report = analyze_content_blob(
+            "hysteria2://pw@h.example:443?insecure=1&pinSHA256=abcd#bad\n"
+            "hysteria2://pw@h.example:443?insecure=1&fingerprint=chrome#browser\n"
+            "hysteria2://pw@h.example:443#good",
+            source="paste",
+            tier="tier1",
+        )
+        self.assertEqual([issue.code for issue in report.rejected], ["invalid_node_uri"] * 2)
+        self.assertEqual([node.name for node in report.nodes], ["good"])
+
+    def test_damaged_reality_keys_reject_only_that_link(self) -> None:
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA"
+        vless = "vless://11111111-1111-4111-8111-111111111111@h.example:443?encryption=none&security="
+        links = {
+            f"{vless}reality&pbk={key}&sid=12e4": True,
+            f"{vless}reality&pbk={key[:-1]}&sid=abcd": False,
+            f"{vless}reality&pbk={key}&sid=abc": False,
+            f"trojan://pw@h.example:443?security=reality&pbk={key}": True,
+            f"trojan://pw@h.example:443?security=reality&pbk={key[:-1]}": False,
+            # These do not ask for REALITY.
+            f"{vless}tls&pbk=none&sid=none": True,
+            f"{vless}none&pbk=abc": True,
+            "trojan://pw@h.example:443?pbk=none": True,
+            "hysteria2://pw@h.example:443?security=reality&pbk=abc": True,
+        }
+        for link, accepted in links.items():
+            with self.subTest(link=link):
+                report = analyze_content_blob(link, source="paste", tier="tier1")
+                self.assertEqual(len(report.nodes), int(accepted))
+                self.assertEqual([issue.code for issue in report.rejected], [] if accepted else ["invalid_node_uri"])
+
+    def test_links_the_core_cannot_use_are_refused_alone(self) -> None:
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA="
+
+        def text(value: str) -> str:
+            return base64.urlsafe_b64encode(value.encode("utf-8")).decode("ascii").rstrip("=")
+
+        def ssr(protocol: str = "origin", method: str = "aes-256-cfb", obfs: str = "plain") -> str:
+            return "ssr://" + text(f"h.example:443:{protocol}:{method}:{obfs}:{text('pw')}")
+
+        shadowsocks = f"ss://{text('aes-128-gcm:pw')}@h.example:443?plugin="
+        cases = {
+            "WireGuard private key": (
+                f"wireguard://{key[:-4]}@h.example:51820?publickey={key}&address=10.0.0.2/32", "invalid_node_uri",
+            ),
+            "WireGuard public key": (
+                f"wireguard://{key}@h.example:51820?publickey=abc&address=10.0.0.2/32", "invalid_node_uri",
+            ),
+            "WireGuard address": (
+                f"wireguard://{key}@h.example:51820?publickey={key}&address=10.0.0.300/32", "missing_wireguard_address",
+            ),
+            "SSR cipher": (ssr(method="aes-128-gcm"), "unsupported_cipher"),
+            "SSR protocol": (ssr(protocol="auth_chain_c"), "unsupported_cipher"),
+            "SSR obfuscation": (ssr(obfs="tls1.3_ticket_auth"), "unsupported_cipher"),
+            "v2ray-plugin mode": (shadowsocks + "v2ray-plugin%3Bmode%3Dquic", "invalid_node_uri"),
+            "HTTPS pin": ("naive://u:pw@h.example:443?fingerprint=chrome", "invalid_node_uri"),
+        }
+        for label, (link, code) in cases.items():
+            with self.subTest(label=label):
+                report = analyze_content_blob(f"{link}\ntrojan://pw@h.example:443#good", source="paste", tier="tier1")
+                self.assertEqual([node.name for node in report.nodes], ["good"])
+                self.assertEqual([issue.code for issue in report.rejected], [code])
+
+    def test_vmess_json_values_of_another_type_are_read_as_text(self) -> None:
+        def parse(**values: object):
+            fields = {"add": "h.example", "port": 443, "id": "u", "ps": "a", "net": "ws", "host": "x.example", "path": "/a"}
+            link = "vmess://" + base64.b64encode(json.dumps({**fields, **values}).encode("utf-8")).decode("ascii")
+            return parse_node_uri(link, source="test", tier="tier1")
+
+        cases = {
+            "text": ({}, ("a", "x.example", "/a")),
+            "lists": ({"ps": ["b", "c"], "host": ["y.example"], "path": ["/b", "/c"]}, ("b", "y.example", "/b")),
+            "numbers": ({"ps": 1, "host": 2, "path": 3}, ("1", "2", "3")),
+            "others": ({"ps": {"a": 1}, "host": True, "path": None}, ("", "", "")),
+            # A name cut in the middle of an emoji: the core cannot read the file it is written to.
+            "half an emoji": ({"ps": "b\ud83c", "host": "\ud83cx.example"}, ("b", "x.example", "/a")),
+            "whole emoji": ({"ps": "\U0001f1ed\U0001f1f0 b"}, ("\U0001f1ed\U0001f1f0 b", "x.example", "/a")),
+        }
+        for label, (values, expected) in cases.items():
+            with self.subTest(label=label):
+                node = parse(**values)
+                assert node is not None
+                self.assertEqual((node.name, node.host, node.path), expected)
+                proxy = node_to_clash_proxy(node)
+                assert proxy is not None
+                self.assertIsInstance(proxy["name"], str)
+        for values in ({"add": True}, {"id": {"a": 1}}):
+            with self.subTest(values=values):
+                self.assertIsNone(parse(**values))
 
     def test_parse_naive_links_from_subscription_content(self) -> None:
         nodes = parse_content_blob("https://user:pass@naive.example:443#naive", source="blob", tier="tier1")
@@ -245,8 +435,8 @@ class ParserTests(unittest.TestCase):
 
     def test_parse_wireguard_v2rayn_uri(self) -> None:
         uri = (
-            "wireguard://cHJpdmF0ZWtleWJhc2U2NA==@wg.example.com:51820"
-            "?publickey=cGVlcnB1YmJhc2U2NA%3D%3D&allowed_ips=0.0.0.0/0,::/0"
+            "wireguard://aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA=@wg.example.com:51820"
+            "?publickey=aGVsbG9wZWVyaGVsbG9wZWVyaGVsbG9wZWVyaGVsMDA%3D&allowed_ips=0.0.0.0/0,::/0"
             "&address=10.0.0.2/32,fd00::2/128&mtu=1408&reserved=1,2,3#wg-demo"
         )
         node = parse_node_uri(uri, source="test", tier="tier1")
@@ -256,8 +446,8 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(node.protocol, "wireguard")
         self.assertEqual(node.address, "wg.example.com")
         self.assertEqual(node.port, 51820)
-        self.assertEqual(node.password, "cHJpdmF0ZWtleWJhc2U2NA==")
-        self.assertEqual(node.extra["public-key"], "cGVlcnB1YmJhc2U2NA==")
+        self.assertEqual(node.password, "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA=")
+        self.assertEqual(node.extra["public-key"], "aGVsbG9wZWVyaGVsbG9wZWVyaGVsbG9wZWVyaGVsMDA=")
         self.assertEqual(node.extra["allowed-ips"], ["0.0.0.0/0", "::/0"])
         self.assertEqual(node.extra["ip"], "10.0.0.2")
         self.assertEqual(node.extra["ipv6"], "fd00::2")
@@ -266,7 +456,8 @@ class ParserTests(unittest.TestCase):
 
     def test_parse_wireguard_amnezia_fields(self) -> None:
         uri = (
-            "wireguard://k@host:51820?publickey=p&jc=5&jmin=50&jmax=100"
+            "wireguard://aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA=@host:51820"
+            "?publickey=aGVsbG9wZWVyaGVsbG9wZWVyaGVsbG9wZWVyaGVsMDA=&jc=5&jmin=50&jmax=100"
             "&s1=0&s2=0&h1=1&h2=2&h3=3&h4=4&address=10.0.0.2/32"
         )
         node = parse_node_uri(uri, source="test", tier="tier1")
@@ -275,9 +466,205 @@ class ParserTests(unittest.TestCase):
             self.assertIn(key, node.extra)
         self.assertEqual(node.extra["jc"], 5)
 
+    def test_damaged_options_the_core_would_use_are_refused(self) -> None:
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA"
+        wireguard = f"wireguard://{key}@h.example:51820?publickey={key}&address=10.0.0.2/32&"
+        vless = "vless://11111111-1111-1111-1111-111111111111@h.example:443?encryption="
+        scheme = "mlkem768x25519plus.native.0rtt."
+        accepted = (
+            wireguard + "jc=120&jmin=23&jmax=911&s1=0&S3=5&h1=5-4294967295&itime=60",
+            wireguard + "i1=%3Cb%200xAB01%3E%3Cr+10%3E%3Cc%3E&I2=%3Ct%3E&j1=%3Cwt%201%3E",
+            vless,
+            vless + "auto",
+            vless + scheme + key,
+            vless + f"mlkem768x25519plus.random.1rtt.100-111-1111.75-0-111.50-0-3333.{'A' * 1579}.{key}",
+        )
+        refused = (
+            # The core crashes, with every other node, over a negative size or a packet tag without a name.
+            *(
+                wireguard + option
+                for option in (
+                    "jc=1000", "jmin=-5", "s1=-200", "s4=12345", "jmax=a", "itime=1s", "h1=abc", "h2=1-2-3", "h3=-1",
+                    "i1=%3C1%3E", "i1=%3Cr%20-5%3E", "i1=abc", "j3=%3Cr%2010%3E%0Aprivate_key=1", "I5=%3C%3E",
+                )
+            ),
+            # The core refuses the whole configuration over these.
+            *(
+                vless + value
+                for value in (
+                    "mlkem768x25519plus", f"mlkem768x25519plus.native.{key}", scheme, scheme + key[:-1],
+                    scheme + key + "%3D", f"mlkem768x25519plus.plain.0rtt.{key}", f"mlkem768x25519plus.native.2rtt.{key}",
+                    scheme + "_" * 1579, scheme + "100-111-1111", scheme + f"99-111-1111.{key}",
+                    scheme + f"100-34-1111.{key}", scheme + f"100-111.{key}", scheme + f"100-111-65554.{key}",
+                )
+            ),
+        )
+        for link in accepted:
+            with self.subTest(link=link):
+                self.assertIsNotNone(parse_node_uri(link))
+        for link in refused:
+            with self.subTest(link=link):
+                report = analyze_content_blob(link, source="paste", tier="tier1")
+                self.assertEqual([issue.code for issue in report.rejected], ["invalid_node_uri"])
+                self.assertEqual(report.accepted_count, 0)
+
+    def test_a_long_damaged_packet_option_is_refused_at_once(self) -> None:
+        """Public lists can hold any link, and while one is being checked no thread of the app runs."""
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA"
+        options = quote("<b 1>" * 25 + "!", safe="")
+        link = f"wireguard://{key}@h.example:51820?publickey={key}&address=10.0.0.2/32&i1={options}"
+        started = time.perf_counter()
+        self.assertIsNone(parse_node_uri(link))
+        self.assertLess(time.perf_counter() - started, 2)
+
+    def test_a_list_with_many_blank_lines_is_read_at_once(self) -> None:
+        text = "trojan://pw@a.example:443#a" + "\n" * 9000 + "trojan://pw@b.example:443#b"
+        started = time.perf_counter()
+        self.assertEqual(len(parse_content_blob(text, source="list", tier="tier3")), 2)
+        self.assertLess(time.perf_counter() - started, 2)
+
+    def test_deeply_nested_text_is_no_node(self) -> None:
+        for text in ("[" * 100_000, '{"a":' * 100_000):
+            with self.subTest(text=text[:5]):
+                self.assertEqual(parse_content_blob(text, source="test", tier="tier3"), [])
+                nodes = parse_content_blob(f"{text}\ntrojan://pw@h.example:443#a", source="test", tier="tier3")
+                self.assertEqual([node.name for node in nodes], ["a"])
+
+    def test_reality_link_needs_no_short_id(self) -> None:
+        link = (
+            "vless://11111111-1111-1111-1111-111111111111@h.example:443?security=reality&encryption=none"
+            "&sni=h.example&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA"
+        )
+        for tier in ("tier1", "exit"):
+            for uri in (link, link + "&sid="):
+                with self.subTest(tier=tier, uri=uri):
+                    report = analyze_content_blob(uri, source="paste", tier=tier)
+                    self.assertEqual((report.accepted_count, report.rejected), (1, []))
+
+    def test_pasted_wireguard_file_gives_the_same_node_as_its_link(self) -> None:
+        """People paste the .conf file that WireGuard and AmneziaWG use as it is."""
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA="
+        peer = "+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s="
+
+        def link(server: str, *options: str) -> str:
+            query = "&".join((f"publickey={quote(peer, safe='')}", *options))
+            return f"wireguard://{quote(key, safe='')}@{server}?{query}"
+
+        interface = f"[Interface]\nPrivateKey = {key}\nAddress = 10.0.0.2/32\n"
+        endpoint = f"[Peer]\nPublicKey = {peer}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = h.example:51820\n"
+        cases = {
+            "official client": (
+                f"[Interface]\nPrivateKey = {key}\nAddress = 10.0.0.2/32, fd00::2/128\nDNS = 10.0.0.1, corp.example\n"
+                f"MTU = 1280\n\n[Peer]\nPublicKey = {peer}\nPresharedKey = {key}\nAllowedIPs = 0.0.0.0/0\n"
+                "Endpoint = h.example:2408\nPersistentKeepalive = 25\n",
+                link("h.example:2408", f"presharedkey={key}", "address=10.0.0.2/32,fd00::2/128", "mtu=1280", "keepalive=25"),
+            ),
+            "other spellings": (
+                f"\ufeff# Made by https://h.example\r\n\r\n[ INTERFACE ] # mine\r\nprivatekey={key}\r\naddress=10.0.0.2\r\n"
+                "Address = fd00::2/128\r\nListenPort = 51820\r\nPostUp = curl https://h.example/up; echo a=b\r\n"
+                f"; https://h.example\r\n  [peer]\r\n  EndPoint=h.example:51820  # home\r\n  publickey={peer}\r\n"
+                "  AllowedIPs=0.0.0.0/1, 192.0.2.1\r\n  AllowedIPs = 2001:db8::1\r\n  PersistentKeepalive = off",
+                link("h.example:51820", "address=10.0.0.2,fd00::2/128"),
+            ),
+            "last value counts": (
+                interface + endpoint + "Endpoint = 192.0.2.1:443\nPersistentKeepalive = 22-30\nReserved = [1, 2, 3]\n",
+                link("192.0.2.1:443", "address=10.0.0.2/32", "keepalive=22", "reserved=1,2,3"),
+            ),
+            "networks broken over lines": (
+                interface + endpoint.replace("0.0.0.0/0, ::/0", "0.0.0.0/5,\n8.0.0.0/7, 11.0.0.0/8,\n2000::/3"),
+                link("h.example:51820", "address=10.0.0.2/32"),
+            ),
+            "IPv6 server": (
+                interface + endpoint.replace("h.example", "[2001:db8::1]"), link("[2001:db8::1]:51820", "address=10.0.0.2/32"),
+            ),
+            "IPv6 server without brackets": (
+                interface + endpoint.replace("h.example", "2001:db8::1"), link("[2001:db8::1]:51820", "address=10.0.0.2/32"),
+            ),
+            "AmneziaWG 2": (
+                interface + "Jc = 4\nJmin = 40\nJmax = 70\nS1 = 15\nS2 = 20\nS3 = 0\nS4 = 6\nH1 = 5-2000\nH2 = 3000\n"
+                "I1 = <b 0xc0ff> <r 10><t>\nI2 =\n" + endpoint,
+                link("h.example:51820", "address=10.0.0.2/32", "jc=4", "jmin=40", "jmax=70", "s1=15", "s2=20", "s4=6",
+                     "h1=5-2000", "h2=3000", "i1=%3Cb%200xc0ff%3E%20%3Cr%2010%3E%3Ct%3E"),
+            ),
+            "AmneziaWG 3": (
+                interface + f"S1 = 12\nS2 = 12\nS3 = 12\nS4 = 12\nHeaderProtectionKey = {peer}\nContentPaddingAddition = 0-32\n"
+                "RekeyAfterTime = 100-150\nRekeyTimeout = off\nRandomTrailers = on\nDisableCookies = false\n" + endpoint,
+                link("h.example:51820", "address=10.0.0.2/32", "s1=12", "s2=12", "s3=12", "s4=12",
+                     f"header-protection-key={quote(peer, safe='')}", "content-padding-addition=0-32",
+                     "rekey-after-time=100-150", "rekey-timeout=off", "random-trailers=on", "disable-cookies=false"),
+            ),
+        }
+        for label, (text, uri) in cases.items():
+            with self.subTest(label=label):
+                report = analyze_content_blob(text, source="paste", tier="exit")
+                self.assertEqual((report.accepted_count, report.candidate_count, report.rejected), (1, 1, []))
+                expected = parse_node_uri(uri, source="paste", tier="exit")
+                assert expected is not None
+                node = report.nodes[0]
+                self.assertEqual({**node.to_dict(), "uri": ""}, {**expected.to_dict(), "uri": ""})
+                self.assertEqual(node_to_clash_proxy(node), node_to_clash_proxy(expected))
+                # Only the link is saved.
+                self.assertEqual(parse_node_uri(node.uri, source="paste", tier="exit"), node)
+
+    def test_pasted_wireguard_files_and_links_are_read_in_their_order(self) -> None:
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA="
+        peers = {
+            name: f"[Peer]\nPublicKey = {key}\nEndpoint = {name}.example:51820\nAllowedIPs = 0.0.0.0/0\n" for name in "abcd"
+        }
+        interface = f"[Interface]\nPrivateKey = {key}\nAddress = 10.0.0.2/32\n"
+        text = (
+            "socks5://one.example:1080\n# Home, see https://h.example\n" + interface + peers["a"] + "# https://h.example\n"
+            "```\nsocks5://two.example:1080\n\n" + interface + peers["b"] + interface
+            # Each server is a node. A peer without an endpoint connects to this device.
+            + f"[Peer]\nPublicKey = {key}\nAllowedIPs = 10.0.0.3/32\n" + peers["c"] + peers["d"] + peers["a"]
+            + base64.encodebytes(b"socks5://three.example:1080\nsocks5://four.example:1080\n\n\n").decode("ascii")
+        )
+        report = analyze_content_blob(text, source="paste", tier="exit")
+        self.assertEqual(report.rejected, [])
+        self.assertEqual(
+            [node.address for node in report.nodes],
+            [f"{name}.example" for name in ("one", "a", "two", "b", "c", "d", "three", "four")],
+        )
+        self.assertEqual(report.duplicate_count, 1)
+
+    def test_unusable_wireguard_file_says_what_is_missing(self) -> None:
+        key = "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA="
+        file = (
+            f"[Interface]\nPrivateKey = {key}\nAddress = 10.0.0.2/32\nJc = 4\n"
+            f"[Peer]\nPublicKey = {key}\nEndpoint = h.example:51820\nAllowedIPs = 0.0.0.0/0\n"
+        )
+        cases = {
+            "no peer": (file.partition("[Peer]")[0], "missing_wireguard_endpoint"),
+            "the server's own file": (file.replace("Endpoint", "#Endpoint"), "missing_wireguard_endpoint"),
+            "two clients": (
+                file.replace("Endpoint", "#Endpoint") + f"[Peer]\nPublicKey = {key}\nAllowedIPs = 10.0.0.3/32\n",
+                "missing_wireguard_endpoint",
+            ),
+            "template": (file.replace("h.example", "<server>"), "missing_wireguard_endpoint"),
+            "no port": (file.replace(":51820", ""), "missing_wireguard_endpoint"),
+            "port": (file.replace(":51820", ":518200"), "invalid_port"),
+            "no interface": ("[Peer]" + file.partition("[Peer]")[2], "missing_wireguard_keys"),
+            "no private key": (file.replace(f"PrivateKey = {key}", "PrivateKey ="), "missing_wireguard_keys"),
+            "no public key": (file.replace("PublicKey", "Key"), "missing_wireguard_keys"),
+            "no address": (file.replace("Address", "Adress"), "missing_wireguard_address"),
+            "a line without its sign": (file.replace("Address =", "Address"), "missing_wireguard_address"),
+            "a value broken over lines": (file.replace("Jc = 4", "I1 = <b 0xc0ff\nc0ff>"), "invalid_node_uri"),
+            "damaged key": (file.replace(f"PublicKey = {key}", f"PublicKey = {key[4:]}"), "invalid_node_uri"),
+            "damaged option": (file.replace("Jc = 4", "Jc = -4"), "invalid_node_uri"),
+            "half a character": (file.replace(f"PublicKey = {key}", f"PublicKey = {key}\ud83c"), "invalid_node_uri"),
+        }
+        for label, (text, code) in cases.items():
+            for tier in ("tier1", "exit"):
+                with self.subTest(label=label, tier=tier):
+                    report = analyze_content_blob("socks5://h.example:1080\n" + text, source="paste", tier=tier)
+                    self.assertEqual([issue.code for issue in report.rejected], [code])
+                    self.assertEqual(report.accepted_count, 1)
+                    self.assertNotIn(key, str(report.to_dict()))
+
     def test_wireguard_uri_is_extracted_from_subscription_blob(self) -> None:
         content = (
-            "wireguard://pk@wg.example.com:51820?publickey=pub&allowed_ips=0.0.0.0/0&address=10.0.0.2/32\n"
+            "wireguard://aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA=@wg.example.com:51820"
+            "?publickey=aGVsbG9wZWVyaGVsbG9wZWVyaGVsbG9wZWVyaGVsMDA=&allowed_ips=0.0.0.0/0&address=10.0.0.2/32\n"
             "vless://id@example.com:443?encryption=none\n"
         )
         nodes = parse_content_blob(content, source="blob", tier="tier1")
@@ -867,12 +1254,13 @@ class ParserTests(unittest.TestCase):
         cases = {
             "reality": (
                 "vless://11111111-1111-1111-1111-111111111111@reality.example:443"
-                "?encryption=none&security=reality&pbk=public-key&sid=abcd&sni=reality.example",
+                "?encryption=none&security=reality&pbk=aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA&sid=abcd&sni=reality.example",
                 "reality-opts",
             ),
             "vmess": (vmess, "alterId"),
             "wireguard": (
-                "wireguard://private@wg.example:51820?publickey=public&address=10.0.0.2/32",
+                "wireguard://aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMDA=@wg.example:51820"
+                "?publickey=aGVsbG9wZWVyaGVsbG9wZWVyaGVsbG9wZWVyaGVsMDA=&address=10.0.0.2/32",
                 "ip",
             ),
         }

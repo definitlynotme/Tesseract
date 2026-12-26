@@ -592,7 +592,7 @@
     "_desc": "导入节点或订阅（import.preview / import.apply，reason invalid_node）：导入抽屉里的提示"
   },
   "errors.import.invalid_node_uri": {
-    "m": "节点链接无效。重新复制完整的链接。",
+    "m": "节点链接或配置无效。重新复制完整的内容。",
     "_desc": "导入节点或订阅（import.preview / import.apply，reason invalid_node_uri）：导入抽屉里的提示"
   },
   "errors.import.invalid_port": {
@@ -650,6 +650,10 @@
   "errors.import.missing_wireguard_address": {
     "m": "WireGuard 节点缺少本机 IP 地址。填写配置里的 Address（例如 10.0.0.2/32）后再导入。",
     "_desc": "导入节点或订阅（import.preview / import.apply，reason missing_wireguard_address）：导入抽屉里的提示"
+  },
+  "errors.import.missing_wireguard_endpoint": {
+    "m": "WireGuard 节点缺少服务器地址和端口。补上配置里的 Endpoint（例如 vpn.example.com:51820）后再导入；如果这是服务器自己的配置，改为粘贴本机用的那份。",
+    "_desc": "导入节点或订阅（import.preview / import.apply，reason missing_wireguard_endpoint）：导入抽屉里的提示；粘贴的 WireGuard 配置没有可用的 Endpoint 时出现，多半是服务器端的配置"
   },
   "errors.import.missing_wireguard_keys": {
     "m": "WireGuard 节点缺少私钥或对端公钥。两项都填写后再导入。",

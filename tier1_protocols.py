@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from config_utils import coerce_bool
 from models import Node
-from parser import SUPPORTED_URI_SCHEMES, parse_node_uri
+from parser import SUPPORTED_URI_SCHEMES, amnezia_values, parse_node_uri, split_hysteria2_uri
 
 
 PROTOCOL_LABELS = {
@@ -236,6 +236,7 @@ def parse_tier1_multiprotocol_block(text: str, *, name: str | None = None) -> di
                 default_address = listen.rsplit(":", 1)[0].strip()
                 if default_address:
                     break
+    default_address = default_address.strip("[]")
     if not default_port:
         for config in protocols.values():
             if isinstance(config, dict) and config.get("port"):
@@ -444,7 +445,7 @@ def _first_bare_endpoint(lines: list[str]) -> str:
     for line in lines:
         if "=" in line or "://" in line:
             continue
-        if re.match(r"^[^\s:]+:\d+$", line):
+        if re.match(r"^(?:\[[^\s\]]+\]|[^\s:]+):\d+$", line):
             return line
     return ""
 
@@ -518,15 +519,9 @@ def _protocol_key_from_link(link: Any) -> str:
 
 
 def _parse_hysteria2_uri(uri: str, entry: dict[str, Any]) -> Node | None:
-    parsed = urlsplit(uri)
-    if parsed.scheme.lower() != "hysteria2":
+    parsed, credential, extra = split_hysteria2_uri(uri)
+    if parsed.scheme.lower() not in {"hysteria2", "hy2"}:
         return None
-    if parsed.username:
-        password = unquote(parsed.username)
-    elif "@" in parsed.netloc:
-        password = unquote(parsed.netloc.split("@", 1)[0])
-    else:
-        password = ""
     address = parsed.hostname or str(entry.get("address") or "")
     port = int(parsed.port or entry.get("port") or 443)
     query = parse_qs(parsed.query)
@@ -539,11 +534,11 @@ def _parse_hysteria2_uri(uri: str, entry: dict[str, Any]) -> Node | None:
         port=port,
         source="config.yaml",
         tier="tier1",
-        password=password,
+        password=unquote(credential),
         sni=_first(query, "sni") or _first(query, "peer"),
         tls=True,
         remarks=remarks,
-        extra={key: value[0] if len(value) == 1 else value for key, value in query.items()},
+        extra=extra,
     )
     _copy_bool_query(query, node.extra, "insecure", "skip-cert-verify")
     return node
@@ -625,6 +620,7 @@ def _build_hysteria2_node(config: dict[str, Any], entry: dict[str, Any]) -> Node
                 "obfs-password",
                 "obfs_password",
                 "fingerprint",
+                "pinSHA256",
                 "alpn",
                 "skip-cert-verify",
                 "skip_cert_verify",
@@ -842,14 +838,7 @@ def _build_wireguard_node(config: dict[str, Any], entry: dict[str, Any]) -> Node
             except (TypeError, ValueError):
                 parsed_reserved.append(chunk)
         extra["reserved"] = parsed_reserved
-    for amnezia_key in ("jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4"):
-        value = config.get(amnezia_key)
-        if value is None:
-            continue
-        try:
-            extra[amnezia_key] = int(value)
-        except (TypeError, ValueError):
-            extra[amnezia_key] = value
+    extra.update(amnezia_values(config))
     mtu = config.get("mtu")
     if mtu is not None:
         try:
@@ -975,6 +964,7 @@ def _decorate_node(node: Node, entry: dict[str, Any], key: str) -> Node:
     if canonical_key == "vless_reality" and node.protocol == "vless" and (node.security or "").lower() != "reality":
         canonical_key = "vless"
     label = protocol_label(canonical_key)
+    node.address = node.address.strip("[]")  # The core needs an IPv6 address without brackets.
     node.tier = "tier1"
     node.source = node.source or "config.yaml"
     node.extra["physical_node"] = physical

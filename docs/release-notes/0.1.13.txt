@@ -1,0 +1,93 @@
+[zh_CN]
+新增：粘贴导入 WireGuard 和 AmneziaWG 配置文件
+
+- 在「导入」的「粘贴」页粘贴 .conf 文件的全部内容，文件里的每个服务器都会成为一个节点。可以一次粘贴多个文件，也可以和分享链接一起粘贴。
+
+修复：一个有问题的节点会让所有节点都无法使用
+
+- 只要有一个节点的某项参数是代理核心读不懂的，代理核心就会拒绝整份配置。以前一些常见的分享链接也会这样，例如带有 disable_sni 或 reduce_rtt 的 TUIC 链接，以及部分使用 v2ray-plugin 的 Shadowsocks 链接。
+- 现在这些参数会按代理核心要求的格式写入。代理核心读不懂，或者会让它崩溃的次要参数会被忽略。关键参数已经损坏的链接在导入时会被拒绝；以前保存的这类节点会被跳过，不影响其他节点。
+- 看起来像数字的密码和 Reality short ID（例如 12e4、0899）不再被代理核心读错。
+
+修复：一些节点可以导入，但无法连接，或者没有按链接里的设置工作
+
+- Hysteria2：支持「用户名:密码」形式的认证，以及写在地址或 mport 参数里的端口范围（端口跳跃）。链接指定了证书指纹（pinSHA256）时，现在会核对服务器证书。
+- AmneziaWG：混淆参数现在会生效。以前节点会按普通 WireGuard 连接。
+- VLESS：支持 encryption 参数。
+- Reality：支持没有 short ID 的节点。链接里没有写浏览器指纹（fp）的节点以前无法连接，现在会使用 chrome。
+- Shadowsocks：obfs-local 插件的混淆现在会生效。
+- VMess：服务器是 IPv6 地址的节点现在可以连接。
+
+改进：手动添加节点
+
+- 「地址」可以填写 IPv6 地址，带不带方括号都可以。填错时，会在对应的栏目旁说明。
+- Shadowsocks 密码可以包含任意字符。以前手动添加的 Shadowsocks 节点，如果密码里有「%」加两位十六进制字符（例如 %2F），更新后需要重新填写一次密码。
+
+改进：Bastion 启动和补充节点更快
+
+- 可用节点达到启动所需的数量后，代理核心会立刻启动，不再多等约 0.3 秒。磁盘写入缓慢时，多个节点会合并保存，不再逐个等待。
+- 节点保存失败时，刷新会正常结束。以前刷新会一直停在进行中，新的收集也无法开始。
+
+修复：自动刷新时，可用节点数短暂显示为 0
+
+- Sentinel 或正在使用的 Gateway 自动刷新后，在新节点检测完成之前，总览和层级页会显示 0 个可用。现在会保留原来的数量，直到检测完成。
+
+修复：读取含有大量空行的节点列表时，应用可能长时间没有响应
+
+升级：代理核心 Mihomo 1.19.36（原为 1.19.34）
+
+- 域名规则不再区分大小写。以前应用发来的域名带有大写字母时（例如 NAS.LAN），「代理路由规则」中的域名规则和让局域网名称直连的内置规则都匹配不上，流量通常会走代理。
+- TUN 和混合模式下，浏览器预先建立、没有发送数据就关闭的连接，不再让代理核心暂时停止识别该地址的网站域名，域名规则因此不会失效。
+- TUN 和混合模式下切换网络后，新的 DNS 查询不再等待旧网络上没有完成的查询。
+
+关于更新
+
+- 已安装 0.1.4 到 0.1.12 的，可以直接在应用内更新到本版本。点「立即更新」后 Tesseract 会关闭，并打开更新窗口；在「用户帐户控制」中选择「是」即可。如果没有看到授权提示，点任务栏上闪烁的按钮。
+- 0.1.0 到 0.1.3 仍需在浏览器中打开 github.com/definitlynotme/Tesseract/releases/latest，下载 Tesseract-Setup-0.1.13-win-x64.exe 手动安装一次。
+
+[en_US]
+New: paste WireGuard and AmneziaWG configuration files
+
+- Paste the full text of a .conf file on the "Paste" tab of the import window. Each server in it becomes a node. Several files can be pasted at once, also together with share links.
+
+Fixed: one bad node could stop every node
+
+- When the proxy core cannot read one option of one node, it refuses the whole configuration. Some ordinary share links caused this, for example TUIC links with disable_sni or reduce_rtt, and some Shadowsocks links with v2ray-plugin.
+- These options are now written the way the core expects. Minor options that the core cannot read, or that would crash it, are left out. A link with a damaged key option is refused at import. Such nodes saved earlier are skipped and no longer affect the others.
+- Passwords and Reality short IDs that look like numbers (such as 12e4 or 0899) are no longer misread by the core.
+
+Fixed: some nodes were imported but did not connect, or ignored settings from their link
+
+- Hysteria2: accounts written as "user:password" work, and so do port ranges in the address or in mport (port hopping). When a link pins a certificate (pinSHA256), the server's certificate is now checked against it.
+- AmneziaWG: the obfuscation options now take effect. Before, the node connected as plain WireGuard.
+- VLESS: the encryption option is supported.
+- Reality: nodes without a short ID are supported. Nodes whose link names no browser fingerprint (fp) could not connect before and now use chrome.
+- Shadowsocks: the obfuscation of the obfs-local plugin now takes effect.
+- VMess: nodes whose server is an IPv6 address now connect.
+
+Improved: adding a node by hand
+
+- "Address" accepts IPv6 addresses with or without brackets. A wrong entry is explained next to its field.
+- A Shadowsocks password may contain any character. If a Shadowsocks node was added by hand before and its password contains "%" followed by two hexadecimal characters (such as %2F), enter the password once more after updating.
+
+Improved: Bastion starts and refills faster
+
+- Once enough nodes are available, the proxy core starts at once instead of about 0.3 seconds later. When disk writes are slow, nodes are saved together instead of one after another.
+- When saving a node fails, the refresh now ends normally. Before, it stayed in progress and blocked new collections.
+
+Fixed: the number of available nodes briefly showed 0 during an automatic refresh
+
+- After an automatic refresh of Sentinel, or of the Gateway in use, the overview and the Tiers page showed 0 available until the new nodes had been checked. They now keep the earlier number until the check ends.
+
+Fixed: the app could stop responding for a long time while reading a node list with many blank lines
+
+Upgraded: the proxy core, now Mihomo 1.19.36 (was 1.19.34)
+
+- Domain rules no longer depend on letter case. Before, when an app sent a name with capital letters (such as NAS.LAN), domain rules in "Proxy routing rules" and the built-in rules that send LAN names direct did not match, and the traffic usually went through the proxy.
+- In TUN and mixed mode, connections that a browser opens in advance and closes without sending anything no longer make the core stop reading site names for that address for a while, so domain rules keep working.
+- In TUN and mixed mode, after a network change, new DNS lookups no longer wait for lookups left unfinished on the old network.
+
+About updating
+
+- If you have 0.1.4 to 0.1.12, you can update to this version from inside the app. After "Update now", Tesseract closes and the update window opens: choose Yes in User Account Control. If you see no prompt, click the flashing button on the taskbar.
+- 0.1.0 to 0.1.3 still need one install by hand: open github.com/definitlynotme/Tesseract/releases/latest in your browser and download Tesseract-Setup-0.1.13-win-x64.exe.

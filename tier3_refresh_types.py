@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from models import Node, NodeStatus
+from tier3_pool_view import Tier3AutoPoolCountSnapshot
 from tier3_refresh_controller import Tier3ControllerDecision, Tier3ValidationBudget
 from tier3_sources import CollectionReport
 from tier3_transport_contract import tcp_reachability_is_required
@@ -109,3 +110,22 @@ class Tier3RefreshCommitOutcome:
     alive_count: int
     committed: bool
     pool_commit_elapsed_ms: int = 0
+
+
+@dataclass(frozen=True)
+class Tier3StoredAdmission:
+    """One node that a pool write has made durable and published.
+
+    ``nodes``, ``before`` and ``after`` describe the pool around this node
+    alone, also when the write carried other nodes.  ``changed`` says whether
+    the write as a whole changed anything.
+    """
+
+    nodes: list[Node]
+    before: Tier3AutoPoolCountSnapshot
+    after: Tier3AutoPoolCountSnapshot
+    identity_existed_before: bool
+    changed: bool
+    collected_at: str
+    published_monotonic_ns: int
+    elapsed_ms: int

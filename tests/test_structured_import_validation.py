@@ -4,6 +4,7 @@ from structured_import_validation import (
     first_invalid_port_value,
     missing_structured_field_labels,
     selected_structured_protocols,
+    server_host,
     structured_import_validation_message,
     structured_import_ui_state,
     structured_port_values,
@@ -84,7 +85,6 @@ class StructuredImportValidationTests(unittest.TestCase):
                 "uuid",
                 "sni",
                 "public_key",
-                "short_id",
                 "encryption",
                 "security",
                 "network",
@@ -148,7 +148,9 @@ class StructuredImportValidationTests(unittest.TestCase):
             field_value=lambda _protocol, key: {"network": "tcp", "security": "reality"}.get(key, ""),
         )
         self.assertFalse({"public_key", "short_id", "sni"} & vless_plain)
-        self.assertTrue({"public_key", "short_id", "sni"} <= vless_reality)
+        self.assertTrue({"public_key", "sni"} <= vless_reality)
+        # A REALITY server may have no short ID.
+        self.assertNotIn("short_id", vless_reality)
 
     def test_obfs_password_is_required_only_when_obfs_is_active(self) -> None:
         inactive = structured_required_fields(
@@ -257,6 +259,22 @@ class StructuredImportValidationTests(unittest.TestCase):
         self.assertIsNone(first_invalid_port_value([("shared", ""), ("ss", "443"), ("wg", "65535")]))
         self.assertEqual(first_invalid_port_value([("shared", ""), ("ss", "bad"), ("wg", "70000")]), ("ss", "bad"))
         self.assertEqual(first_invalid_port_value([("ss", "0")]), ("ss", "0"))
+
+    def test_server_host_returns_what_the_core_can_look_up_or_nothing(self) -> None:
+        cases = {
+            "h.example": "h.example", "H.Example.": "H.Example.", "my_server-1": "my_server-1",
+            "192.0.2.1": "192.0.2.1", "2001:db8::1": "2001:db8::1", "[2001:db8::1]": "2001:db8::1",
+            # The core sends the DNS question as it is written: other scripts need their DNS form.
+            "192。0。2。1": "192.0.2.1", "bücher.example": "xn--bcher-kva.example",
+        }
+        for typed, host in cases.items():
+            with self.subTest(typed=typed):
+                self.assertEqual(server_host(typed), host)
+        for typed in ("http://h.example", "h.example:443", "192.0.2.1:443", "[2001:db8::1]:443", "h.example/path",
+                      "h .example", "h.example#a", "h.example?a", "user@h.example", "h.example,", "h..example",
+                      "[h.example]", "2001:db8::1/64", "fe80::1%12", "2001:db8:::1", "h.example：443", ""):
+            with self.subTest(typed=typed):
+                self.assertIsNone(server_host(typed))
 
     def test_structured_import_validation_message_preserves_error_order(self) -> None:
         def field_value(protocol: str, key: str) -> str:

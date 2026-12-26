@@ -15,8 +15,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOWNLOAD_SCRIPT = REPO_ROOT / "scripts" / "download_mihomo.ps1"
 EXPECTED_URI = (
-    "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/"
-    "mihomo-windows-amd64-v1-v1.19.34.zip"
+    "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/"
+    "mihomo-windows-amd64-v1-v1.19.36.zip"
 )
 
 

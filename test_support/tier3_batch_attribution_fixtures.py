@@ -15,6 +15,7 @@ proves nothing about public-network reachability or throughput.
 from __future__ import annotations
 
 import base64
+import select
 import socket
 import socketserver
 import struct
@@ -313,6 +314,16 @@ def batch_dns_block(dns_port: int) -> dict[str, Any]:
     return block
 
 
+def _core_forwards(entry: tuple[str, int], gate: socket.socket) -> bool:
+    """Whether the core carries a connection on to ``gate`` yet, or drops it."""
+
+    try:
+        with socket.create_connection(entry, timeout=0.2) as probe:
+            return gate in select.select([gate, probe], [], [], 1.0)[0]
+    except OSError:
+        return False
+
+
 def start_batch_mihomo(
     config: dict[str, Any],
     work_dir: Path,
@@ -320,12 +331,26 @@ def start_batch_mihomo(
     *,
     timeout_seconds: float = 25.0,
 ) -> subprocess.Popen:
-    """Start one Mihomo for a batch and wait until every listener serves."""
+    """Start one Mihomo for a batch and wait until every listener serves.
+
+    An open port does not serve yet: Mihomo opens its listeners, and answers on
+    the controller, before ``tunnel.OnRunning()``, and until then it closes every
+    connection it accepts, so a probe sent that early gets 502.  The config is
+    therefore written with one static tunnel to a gate held open here, which the
+    core can only dial once it forwards.  No listener, candidate or resolver of
+    the batch sees this check.
+    """
 
     work_dir.mkdir(parents=True, exist_ok=True)
     config_path = work_dir / "config.yaml"
+    gate = socket.create_server(("127.0.0.1", 0))
+    # The gate keeps its port number, so the tunnel can use it at a second address.
+    # A number that is reserved and released can go to two test processes at once.
+    entry = ("127.0.0.2", gate.getsockname()[1])
+    tunnel = "tcp,{0}:{1},127.0.0.1:{1},DIRECT".format(*entry)
+    served = {**config, "tunnels": [*config.get("tunnels", ()), tunnel]}
     config_path.write_text(
-        yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8",
+        yaml.safe_dump(served, allow_unicode=True, sort_keys=False), encoding="utf-8",
     )
     process = subprocess.Popen(
         [str(MIHOMO), "-d", str(work_dir), "-f", str(config_path)],
@@ -336,26 +361,28 @@ def start_batch_mihomo(
     )
     deadline = time.monotonic() + timeout_seconds
     pending = list(ports)
-    while pending and time.monotonic() < deadline:
-        if process.poll() is not None:
-            output = process.stdout.read() if process.stdout else ""
-            raise AssertionError(f"mihomo exited before serving the batch: {output[:1200]}")
-        remaining = []
-        for port in pending:
-            try:
-                with socket.create_connection(("127.0.0.1", int(port)), timeout=0.2):
-                    continue
-            except OSError:
-                remaining.append(port)
-        pending = remaining
-        if pending:
-            time.sleep(0.05)
-    if pending:
-        try:
-            process.kill()
-        finally:
-            pass
-        raise AssertionError(f"listeners never came up: {pending}")
+    forwards = False
+    with gate:
+        while not forwards and time.monotonic() < deadline:
+            if process.poll() is not None:
+                output = process.stdout.read() if process.stdout else ""
+                raise AssertionError(f"mihomo exited before serving the batch: {output[:1200]}")
+            remaining = []
+            for port in pending:
+                try:
+                    with socket.create_connection(("127.0.0.1", int(port)), timeout=0.2):
+                        continue
+                except OSError:
+                    remaining.append(port)
+            pending = remaining
+            forwards = not pending and _core_forwards(entry, gate)
+            if not forwards:
+                time.sleep(0.05)
+    if not forwards:
+        process.kill()
+        output = process.communicate()[0]
+        reason = f"listeners never came up: {pending}" if pending else "the core never forwarded"
+        raise AssertionError(f"{reason}: {output[:1200]}")
     return process
 
 

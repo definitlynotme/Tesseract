@@ -1,9 +1,19 @@
 from __future__ import annotations
 
+import ipaddress
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from import_protocol_view import protocol_required_field_keys
+from import_protocol_view import protocol_required_field_keys, protocol_visible_field_keys
+from parser import (
+    NodeValidationError,
+    reality_public_key,
+    reality_short_id,
+    vless_encryption,
+    wireguard_addresses,
+    wireguard_key,
+)
 from shadowsocks_capabilities import (
     DEFAULT_SHADOWSOCKS_CIPHER,
     validate_shadowsocks_credential,
@@ -154,6 +164,45 @@ def first_invalid_port_value(port_values: Iterable[tuple[str, str]]) -> tuple[st
             return key, value
         if not 1 <= port <= 65535:
             return key, value
+    return None
+
+
+def server_host(text: str) -> str | None:
+    """Return a typed server address as the core looks it up, without brackets, or None if it is damaged."""
+    try:
+        host = text.encode("idna").decode("ascii")  # The core sends other scripts to DNS as they are.
+        if re.fullmatch(r"[\w.-]+", host):
+            return host
+        address = ipaddress.IPv6Address(host.removeprefix("[").removesuffix("]"))
+    except ValueError:
+        return None
+    return None if address.scope_id else str(address)
+
+
+# The link parser refuses these too, but it can only say that the link is damaged.
+_FIELD_CHECKS: dict[str, dict[str, Callable[[str], object]]] = {
+    "vless_reality": {
+        "encryption": vless_encryption,
+        "public_key": reality_public_key,
+        "short_id": reality_short_id,
+    },
+    "wireguard": {
+        "private_key": wireguard_key,
+        "public_key": wireguard_key,
+        "local_address": lambda value: wireguard_addresses(part.strip() for part in value.split(",")),
+    },
+}
+
+
+def first_damaged_field(protocol: str, field_value: Callable[[str, str], str]) -> str | None:
+    """Return the first visible field whose value the link parser would refuse."""
+    checks = _FIELD_CHECKS.get(protocol, {})
+    for key in protocol_visible_field_keys(protocol, field_value):
+        if key in checks:
+            try:
+                checks[key](field_value(protocol, key))
+            except NodeValidationError:
+                return key
     return None
 
 
